@@ -42,12 +42,19 @@ def parse_spoolman_qr(raw_value: str) -> int | None:
     return None
 
 
+_HEX_UID_RE = re.compile(r"^[0-9a-fA-F:\-\s]+$")
+
+
 def normalize_tag_uid(uid: str) -> str:
-    """Normalize NFC hardware UID to uppercase hex without separators."""
+    """Normalize hex/UUID NFC tags to uppercase hex while preserving custom alphanumeric HA tag IDs."""
     if not uid:
         return ""
-    cleaned = re.sub(r"[^0-9a-fA-F]", "", uid)
-    return cleaned.upper() if cleaned else uid.strip()
+    stripped = uid.strip()
+    if _HEX_UID_RE.match(stripped):
+        cleaned = re.sub(r"[^0-9a-fA-F]", "", stripped)
+        if cleaned:
+            return cleaned.upper()
+    return stripped
 
 
 def format_spool_summary(spool: dict[str, Any]) -> dict[str, Any]:
@@ -116,8 +123,8 @@ class SpoolmanClient:
 
     @property
     def create_spool_url(self) -> str:
-        """Return browser URL for creating a new spool in Spoolman."""
-        return f"{self.ui_base_url}/spool/create"
+        """Return browser URL for opening the main Spoolman UI."""
+        return self.ui_base_url
 
     def spool_detail_url(self, spool_id: int) -> str:
         """Return browser URL for viewing a spool in Spoolman."""

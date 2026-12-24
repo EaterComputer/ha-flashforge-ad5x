@@ -79,6 +79,12 @@ async def _async_register_frontend_and_views(hass: HomeAssistant) -> None:
                 await resources.async_create_item(
                     {"res_type": "module", "url": versioned_url}
                 )
+            elif existing and hasattr(resources, "async_update_item"):
+                item = existing[0]
+                if item.get("url") != versioned_url and item.get("id"):
+                    await resources.async_update_item(
+                        item["id"], {"res_type": "module", "url": versioned_url}
+                    )
         except Exception as err:  # noqa: BLE001
             _LOGGER.debug("Skipping Lovelace storage resource auto-create: %s", err)
 

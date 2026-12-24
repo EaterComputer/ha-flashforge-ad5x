@@ -307,15 +307,63 @@ def _RENDER_PICKER_HTML(
   <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js" defer></script>
   <style>
     :root {{
+      color-scheme: light;
+      --bg: #f4f6fa;
+      --card: #ffffff;
+      --border: #d8dee9;
+      --text: #0f172a;
+      --muted: #475569;
+      --btn-bg: #eef2f7;
+      --btn-hover: #e2e8f0;
+      --input-bg: #ffffff;
+      --item-bg: #f8fafc;
+      --accent: #2563eb;
+      --link: #2563eb;
+      --success: #10b981;
+      --warn: #d97706;
+      --danger: #dc2626;
+      --danger-text: #dc2626;
+      --swatch-border: rgba(15, 23, 42, 0.25);
+    }}
+    @media (prefers-color-scheme: dark) {{
+      :root:not([data-theme="light"]) {{
+        color-scheme: dark;
+        --bg: #111318;
+        --card: #1b1f27;
+        --border: #313847;
+        --text: #f1f5f9;
+        --muted: #b8c2d4;
+        --btn-bg: #262d3b;
+        --btn-hover: #323b4d;
+        --input-bg: #131720;
+        --item-bg: #161b24;
+        --accent: #3b82f6;
+        --link: #60a5fa;
+        --success: #10b981;
+        --warn: #f59e0b;
+        --danger: #ef4444;
+        --danger-text: #fca5a5;
+        --swatch-border: rgba(255, 255, 255, 0.35);
+      }}
+    }}
+    :root[data-theme="dark"] {{
+      color-scheme: dark;
       --bg: #111318;
       --card: #1b1f27;
-      --border: #2d3340;
-      --text: #f1f3f9;
-      --muted: #9aa3b5;
+      --border: #313847;
+      --text: #f1f5f9;
+      --muted: #b8c2d4;
+      --btn-bg: #262d3b;
+      --btn-hover: #323b4d;
+      --input-bg: #131720;
+      --item-bg: #161b24;
       --accent: #3b82f6;
+      --link: #60a5fa;
       --success: #10b981;
       --warn: #f59e0b;
       --danger: #ef4444;
+      --danger-text: #fca5a5;
+      --swatch-border: rgba(255, 255, 255, 0.35);
     }}
     * {{ box-sizing: border-box; }}
     body {{
@@ -324,7 +372,12 @@ def _RENDER_PICKER_HTML(
       background: var(--bg); color: var(--text);
       max-width: 580px; margin-inline: auto;
     }}
-    h1 {{ font-size: 1.25rem; margin: 0 0 4px; display: flex; align-items: center; gap: 8px; }}
+    .top-bar {{ display: flex; align-items: center; justify-content: space-between; gap: 10px; }}
+    .theme-toggle {{
+      flex: 0 0 auto; padding: 6px 10px; font-size: 0.85rem; border-radius: 999px;
+      background: var(--btn-bg); color: var(--text); border: 1px solid var(--border);
+    }}
+    h1 {{ font-size: 1.25rem; margin: 0 0 4px; display: flex; align-items: center; gap: 8px; color: var(--text); }}
     .sub {{ color: var(--muted); font-size: 0.85rem; margin-bottom: 16px; }}
     .card {{
       background: var(--card); border: 1px solid var(--border);
@@ -339,37 +392,40 @@ def _RENDER_PICKER_HTML(
     .slot-tab.active {{ border-color: var(--accent); background: rgba(59, 130, 246, 0.14); }}
     .slot-dot {{
       width: 18px; height: 18px; border-radius: 50%; margin: 0 auto 5px;
-      border: 1px solid rgba(255,255,255,0.35);
+      border: 1px solid var(--swatch-border);
     }}
-    .slot-label {{ font-weight: 600; font-size: 0.85rem; }}
+    .slot-label {{ font-weight: 600; font-size: 0.85rem; color: var(--text); }}
     .slot-meta {{ font-size: 0.72rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
     .btn-row {{ display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }}
     button, .btn-link {{
-      appearance: none; border: 1px solid var(--border); background: #252b37;
+      appearance: none; border: 1px solid var(--border); background: var(--btn-bg);
       color: var(--text); padding: 10px 14px; border-radius: 10px; font-size: 0.9rem;
       font-weight: 600; cursor: pointer; text-decoration: none; display: inline-flex;
       align-items: center; justify-content: center; gap: 6px; flex: 1;
     }}
+    button:hover, .btn-link:hover {{ background: var(--btn-hover); }}
     button.primary {{ background: var(--accent); border-color: var(--accent); color: #fff; }}
-    button.danger {{ background: rgba(239,68,68,0.15); border-color: var(--danger); color: #fca5a5; }}
+    button.primary:hover {{ filter: brightness(1.08); }}
+    button.danger {{ background: rgba(239,68,68,0.14); border-color: var(--danger); color: var(--danger-text); }}
     input[type="text"] {{
       width: 100%; padding: 10px 12px; border-radius: 10px;
-      border: 1px solid var(--border); background: #13161d; color: var(--text);
+      border: 1px solid var(--border); background: var(--input-bg); color: var(--text);
       font-size: 0.95rem; margin-bottom: 10px;
     }}
+    input[type="text"]::placeholder {{ color: var(--muted); opacity: 0.85; }}
     .spool-list {{ max-height: 310px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }}
     .spool-item {{
       display: flex; align-items: center; gap: 10px; padding: 10px;
       border: 1px solid var(--border); border-radius: 10px; cursor: pointer;
-      background: #151922;
+      background: var(--item-bg); color: var(--text);
     }}
     .spool-item.selected {{ border-color: var(--accent); background: rgba(59,130,246,0.16); }}
-    .swatch {{ width: 28px; height: 28px; border-radius: 50%; flex-shrink: 0; border: 1px solid rgba(255,255,255,0.3); }}
+    .swatch {{ width: 28px; height: 28px; border-radius: 50%; flex-shrink: 0; border: 1px solid var(--swatch-border); }}
     .spool-info {{ flex: 1; min-width: 0; }}
-    .spool-title {{ font-weight: 600; font-size: 0.92rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+    .spool-title {{ font-weight: 600; font-size: 0.92rem; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
     .spool-sub {{ font-size: 0.78rem; color: var(--muted); }}
     .banner {{
-      padding: 10px 12px; border-radius: 10px; font-size: 0.86rem; margin-bottom: 12px; display: none;
+      padding: 10px 12px; border-radius: 10px; font-size: 0.86rem; margin-bottom: 12px; display: none; color: var(--text);
     }}
     .banner.info {{ display: block; background: rgba(59,130,246,0.15); border: 1px solid var(--accent); }}
     .banner.ok {{ display: block; background: rgba(16,185,129,0.16); border: 1px solid var(--success); }}
@@ -380,11 +436,14 @@ def _RENDER_PICKER_HTML(
       display: flex; justify-content: space-between; align-items: center; gap: 8px;
       margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); font-size: 0.84rem;
     }}
-    .create-row a {{ color: #60a5fa; text-decoration: none; font-weight: 600; }}
+    .create-row a {{ color: var(--link); text-decoration: none; font-weight: 600; }}
   </style>
 </head>
 <body>
-  <h1>🧵 Select Filament Spool</h1>
+  <div class="top-bar">
+    <h1>🧵 Select Filament Spool</h1>
+    <button type="button" class="theme-toggle" id="btnTheme" title="Switch Light / Dark Mode">🌓</button>
+  </div>
   <div class="sub" id="printerHeader">Loading printer...</div>
 
   <div id="statusBanner" class="banner"></div>
@@ -442,6 +501,36 @@ def _RENDER_PICKER_HTML(
     let lastSeenScanTs = (appState.last_scanned_tag && appState.last_scanned_tag.timestamp) || 0;
     let qrStream = null;
     let qrRaf = null;
+
+    function detectInitialTheme() {{
+      try {{
+        const haThemeRaw = localStorage.getItem("selectedTheme");
+        if (haThemeRaw) {{
+          const parsed = JSON.parse(haThemeRaw);
+          if (parsed && typeof parsed.dark === "boolean") {{
+            return parsed.dark ? "dark" : "light";
+          }}
+        }}
+      }} catch (_e) {{}}
+      return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches
+        ? "dark"
+        : "light";
+    }}
+
+    function applyTheme(theme) {{
+      document.documentElement.setAttribute("data-theme", theme);
+      const btn = document.getElementById("btnTheme");
+      if (btn) btn.textContent = theme === "dark" ? "☀️" : "🌙";
+    }}
+
+    applyTheme(detectInitialTheme());
+    const btnTheme = document.getElementById("btnTheme");
+    if (btnTheme) {{
+      btnTheme.onclick = () => {{
+        const cur = document.documentElement.getAttribute("data-theme") || "dark";
+        applyTheme(cur === "dark" ? "light" : "dark");
+      }};
+    }}
 
     function showBanner(msg, kind = "info") {{
       const el = document.getElementById("statusBanner");
