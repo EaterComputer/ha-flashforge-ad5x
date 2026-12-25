@@ -172,10 +172,12 @@ class ObicoManager:
             self._unsub_stop_timer = None
 
     async def async_on_printer_online(self) -> None:
+        """Start Obico ML app and keep Obico detection switch active whenever the printer is on."""
         if not self.enabled:
             return
         self._cancel_stop_timer()
         await self._async_set_supervisor_addon(True)
+        await self.async_set_communication_switch(True, retry_until_ready=True)
 
     async def async_on_printer_offline(self, immediate: bool = False) -> None:
         if not self.enabled:
@@ -204,13 +206,11 @@ class ObicoManager:
         self._unsub_stop_timer = async_call_later(self.hass, float(delay), _stop_later)
 
     async def async_on_print_state_changed(self, is_printing: bool) -> None:
+        """Keep Obico detection active while the printer is on (only off when printer powers off)."""
         if not self.enabled:
             return
         if is_printing:
             await self.async_on_printer_online()
-            await self.async_set_communication_switch(True, retry_until_ready=True)
-        else:
-            await self.async_set_communication_switch(False)
 
     async def async_set_communication_switch(
         self, turn_on: bool, retry_until_ready: bool = False

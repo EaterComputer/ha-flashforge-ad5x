@@ -1,4 +1,4 @@
-"""Async local LAN HTTP (:8898), raw TCP G-code (:8899), and OTA firmware client for FlashForge printers."""
+"""Async local LAN HTTP (:8898) and raw TCP G-code (:8899) client for FlashForge printers."""
 
 from __future__ import annotations
 
@@ -8,16 +8,12 @@ import json
 import logging
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
 
 import aiohttp
 
 from .const import (
     DEFAULT_HTTP_PORT,
     DEFAULT_TCP_PORT,
-    DEFAULT_UPDATE_SERVER_DOWNLOAD_BASE,
-    DEFAULT_UPDATE_SERVER_GLOBAL_BASE,
-    DEFAULT_UPDATE_SERVER_MODULAR,
     normalize_hex_color,
 )
 
@@ -395,136 +391,3 @@ class FlashForgeApiClient:
                 await writer.wait_closed()
             except OSError:
                 pass
-
-    async def async_check_firmware_updates(
-        self,
-        current_software: str,
-        ota_pid: str = "0026",
-        ota_printer_name: str = "AD5X",
-        current_control: str = "1.1.1",
-        current_kernel: str = "1.1.4",
-        current_library: str = "2.0.1",
-    ) -> dict[str, Any]:
-        """Query FlashForge OTA servers for modular or global firmware updates."""
-        result: dict[str, Any] = {
-            "up_to_date": True,
-            "packages": {},
-            "release_notes": "",
-        }
-        payload = {
-            "ControlVersion": {"Version": current_control.strip()},
-            "KernelVersion": {"Version": current_kernel.strip()},
-            "LibraryVersion": {"Version": current_library.strip()},
-            "SoftwareVersion": {"Version": current_software.strip()},
-            "PID": ota_pid,
-            "VID": "2B71",
-        }
-        try:
-            async with self._session.post(
-                DEFAULT_UPDATE_SERVER_MODULAR,
-                json=payload,
-                headers={"Content-Type": "application/json", "Cookie": "SessionID=666"},
-                ssl=False,
-                timeout=aiohttp.ClientTimeout(total=10.0),
-            ) as resp:
-                if resp.status == 200:
-                    repo = await resp.json(content_type=None)
-                    if isinstance(repo, dict):
-                        notes: list[str] = []
-                        for key, label in (
-                            ("SoftwarePackage", "Software"),
-                            ("ControlPackage", "Control"),
-                            ("KernelPackage", "Kernel"),
-                            ("LibraryPackage", "Library"),
-                        ):
-                            pkg = repo.get(key)
-                            if isinstance(pkg, dict) and pkg.get("Version"):
-                                ver = str(pkg["Version"])
-                                url = str(pkg.get("URL", ""))
-                                desc = str(pkg.get("DescriptionEN") or pkg.get("Description") or "")
-                                result["packages"][label.lower()] = {
-                                    "name": label,
-                                    "version": ver,
-                                    "url": url,
-                                    "filename": url.rsplit("/", 1)[-1] if url else "",
-                                    "description": desc,
-                                }
-                                if desc:
-                                    notes.append(f"{label} v{ver}: {desc}")
-                        if result["packages"]:
-                            result["up_to_date"] = False
-                            result["release_notes"] = "\n\n".join(notes)
-                            return result
-        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as err:
-            _LOGGER.debug("Modular firmware check skipped/failed: %s", err)
-
-        try:
-            q_name = quote(ota_printer_name)
-            global_url = f"{DEFAULT_UPDATE_SERVER_GLOBAL_BASE}?printerName={q_name}&version={quote(current_software.strip())}"
-            async with self._session.get(
-                global_url, ssl=False, timeout=aiohttp.ClientTimeout(total=10.0)
-            ) as resp:
-                if resp.status == 200:
-                    global_res = await resp.json(content_type=None)
-                    items = (
-                        global_res.get("data", {}).get("list", [])
-                        if isinstance(global_res, dict) and global_res.get("code") == 0
-                        else []
-                    )
-                    if items:
-                        first_item = items[0]
-                        new_ver = str(first_item.get("version", "")).strip()
-                        details = first_item.get("detail") or []
-                        en_details = [
-                            d for d in details if isinstance(d, dict) and d.get("language") == "en"
-                        ]
-                        changelog = (
-                            en_details[0].get("changelist", "")
-                            if en_details
-                            else (details[0].get("changelist", "") if details else "")
-                        )
-                        dl_file_url = ""
-                        if new_ver:
-                            dl_url = f"{DEFAULT_UPDATE_SERVER_DOWNLOAD_BASE}?printerName={q_name}&version={quote(new_ver)}"
-                            async with self._session.get(
-                                dl_url, ssl=False, timeout=aiohttp.ClientTimeout(total=10.0)
-                            ) as dl_resp:
-                                if dl_resp.status == 200:
-                                    dl_json = await dl_resp.json(content_type=None)
-                                    dl_list = (
-                                        dl_json.get("data", {}).get("list", [])
-                                        if isinstance(dl_json, dict) and dl_json.get("code") == 0
-                                        else []
-                                    )
-                                    if dl_list:
-                                        dl_file_url = str(dl_list[0].get("url", ""))
-                        if new_ver and new_ver != current_software.strip():
-                            result["up_to_date"] = False
-                            result["packages"]["software"] = {
-                                "name": "Software",
-                                "version": new_ver,
-                                "url": dl_file_url,
-                                "filename": dl_file_url.rsplit("/", 1)[-1]
-                                if dl_file_url
-                                else f"{ota_printer_name.replace(' ', '_')}_{new_ver}.tgz",
-                                "description": changelog,
-                            }
-                            result["release_notes"] = changelog
-        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as err:
-            _LOGGER.debug("Global firmware check failed: %s", err)
-
-        return result
-
-    async def async_download_firmware(self, url: str, dest_path: Path) -> Path:
-        await asyncio.to_thread(dest_path.parent.mkdir, parents=True, exist_ok=True)
-        async with self._session.get(
-            url,
-            headers={"Cookie": "SessionID=666"},
-            ssl=False,
-            timeout=aiohttp.ClientTimeout(total=300.0),
-        ) as resp:
-            if resp.status >= 400:
-                raise FlashForgeConnectionError(f"Download HTTP {resp.status} for {url}")
-            data = await resp.read()
-            await asyncio.to_thread(dest_path.write_bytes, data)
-        return dest_path

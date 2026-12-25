@@ -54,7 +54,7 @@ class TimelapseChannel:
         self.label = label
         self.snapshots_dir = base_dir / f"snapshots_{key}"
         self.videos_dir = base_dir
-        self.mode: str = TIMELAPSE_DISABLED
+        self.mode: str = TIMELAPSE_BY_LAYER
         self.frame_count: int = 0
         self.is_compiling: bool = False
         self.last_video_path: str | None = None
@@ -196,16 +196,13 @@ class TimelapseManager:
             if ch.mode == TIMELAPSE_BY_LAYER:
                 self.hass.async_create_task(self.async_capture_snapshot(key))
 
-    def on_print_completed(self) -> None:
+    def on_print_finished(self) -> None:
+        """Auto-compile MP4 when a print completes OR is canceled, keeping timelapse armed for next print."""
         if not self.enabled:
             return
         for key, ch in self.channels.items():
             if ch.mode != TIMELAPSE_DISABLED and ch.frame_count > 0:
-                self.hass.async_create_task(self._async_finish_print_timelapse(key))
-
-    async def _async_finish_print_timelapse(self, channel_key: str) -> None:
-        await self.async_set_mode(channel_key, TIMELAPSE_DISABLED)
-        await self.async_compile_video(channel_key, clear_after=True)
+                self.hass.async_create_task(self.async_compile_video(key, clear_after=True))
 
     async def async_capture_snapshot(self, channel_key: str) -> bool:
         ch = self.channels.get(channel_key)

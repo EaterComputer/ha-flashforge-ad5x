@@ -1,9 +1,27 @@
 {
   "config": {
+    "flow_title": "{name}",
     "step": {
+      "discovery_confirm": {
+        "title": "Discovered {model}",
+        "description": "Found a FlashForge **{model}** on your local network at `{host}` (Serial: `{serial}`).\n\nOn the printer touchscreen, open **Settings → Network → LAN Only Mode** and enter the 8-character **LAN Check Code** below to pair locally.",
+        "data": {
+          "check_code": "LAN Check Code",
+          "serial_number": "Serial Number",
+          "printer_model": "Printer Model",
+          "name": "Printer Display Name",
+          "validate_now": "Test connection right now"
+        },
+        "data_description": {
+          "check_code": "8-character local pairing code shown on your printer's LAN Mode screen.",
+          "serial_number": "Hardware serial number from the printer's Info / LAN Mode screen.",
+          "printer_model": "Auto-detected from the printer; change only if your model was detected incorrectly.",
+          "validate_now": "Uncheck if the printer is currently powered off so you can finish setup now."
+        }
+      },
       "user": {
         "title": "Connect FlashForge Printer",
-        "description": "Powered-on FlashForge printers (AD5X, 5M, 5M Pro, Creator 5) are auto-discovered below! Select your printer and enter the 8-character LAN Check Code from the touchscreen (or enter manually if currently powered off).",
+        "description": "Powered-on FlashForge printers (**AD5X**, **Adventurer 5M / 5M Pro**, **Creator 5 / 5 Pro**) on your network are automatically discovered below.\n\n**Where to find credentials:** On the printer screen, go to **Settings → Network → Enable LAN Only Mode** to view your **IP Address**, **Serial Number**, and 8-character **LAN Check Code**.",
         "data": {
           "discovered_printer": "Auto-Discovered Printer on LAN",
           "host": "Printer IP Address / Hostname",
@@ -11,92 +29,143 @@
           "check_code": "LAN Check Code",
           "printer_model": "Printer Model",
           "name": "Printer Display Name",
-          "validate_now": "Validate connection now"
+          "validate_now": "Test connection right now"
+        },
+        "data_description": {
+          "discovered_printer": "Select a discovered printer to auto-fill its IP and Serial Number, or pick manual entry.",
+          "host": "Local IPv4 address of your printer (assigning a static DHCP lease in your router is recommended, though DHCP IP changes auto-heal).",
+          "serial_number": "Full printer serial number (e.g., SNMOMC9900999).",
+          "check_code": "8-character LAN pairing code displayed on the printer's touchscreen.",
+          "printer_model": "Determines model-specific features (4-slot IFS on AD5X, Air Filtration on 5M Pro, HTTP-only on Creator 5).",
+          "validate_now": "Uncheck if your printer is powered off at a smart plug right now."
         }
       },
       "modules": {
-        "title": "Power, Notifications & Features",
-        "description": "Configure an optional smart plug, camera auto-reload, notification targets, and choose which features to enable.",
+        "title": "Power, Smart Plug & Features",
+        "description": "Optionally connect a smart plug for zero-packet sleep and thermal shutdown protection, select your mobile notification devices, and choose which modules to enable. **Disabled modules do not create unused entities.**",
         "data": {
           "smart_plug_entity": "Printer Smart Plug Switch (Optional)",
           "cooldown_temp": "Safe Power-Off Cooldown Threshold (°C)",
-          "reload_camera_on_power": "Reload External Camera Integration When Printer Powers On (e.g. ONVIF)",
+          "auto_power_off_after_print": "Automatically Power Off After Every Completed Print",
+          "idle_power_off_enabled": "Automatically Power Off When Idle (No Active Print)",
+          "idle_power_off_minutes": "Idle Auto Power-Off Timeout (minutes)",
+          "reload_camera_on_power": "Auto-Reload External Camera Integration on Power-On",
           "reload_camera_delay_sec": "Camera Reload Delay After Power-On (seconds)",
           "notify_targets": "Mobile Notification Targets (Optional)",
-          "enable_spoolman": "Enable Filament Tracking (Spoolman or 3D Print Log)",
-          "enable_camera": "Enable Camera Integration (External HD/SD and/or Native)",
-          "enable_timelapse": "Enable Timelapse Capture & MP4 Compiler",
-          "enable_recording": "Enable Full-Print Continuous Video Recording (Auto-Deleting)",
-          "enable_obico": "Enable Obico ML Failure Detection & App Lifecycle",
-          "enable_files": "Enable Printer File Browser & Print Launcher",
-          "enable_gcode_console": "Enable Raw G-Code TCP Console (:8899)",
-          "enable_firmware_check": "Enable FlashForge OTA Firmware Update Checker"
+          "enable_spoolman": "Filament Manager (Spoolman or 3D Print Log)",
+          "enable_camera": "Cameras (External HD/SD & Native)",
+          "enable_timelapse": "Automatic Timelapse Capture (By Layer → MP4)",
+          "enable_recording": "Full-Print Continuous Video Recording (Auto-Deleting)",
+          "enable_obico": "Obico ML AI Spaghetti Detection & Add-on Manager",
+          "enable_files": "Stored G-Code / 3MF Browser & Direct Upload",
+          "enable_gcode_console": "Raw G-Code TCP Console (:8899)"
+        },
+        "data_description": {
+          "smart_plug_entity": "Pauses all network polling while off, prevents cutting power while hot/printing, and enables safe scheduled power-off.",
+          "cooldown_temp": "Nozzle must cool below this temperature before power can be cut safely (prevents heat creep clogs).",
+          "auto_power_off_after_print": "Automatically turns off the smart plug after a completed print once the nozzle cools safely.",
+          "idle_power_off_enabled": "Turns off the smart plug automatically if the printer sits idle with no print running (only after nozzle is cool).",
+          "idle_power_off_minutes": "How many continuous idle minutes to wait before turning off the smart plug.",
+          "reload_camera_on_power": "Useful if your ONVIF/RTSP camera is powered by the printer — reloads the camera integration immediately after boot instead of waiting minutes for HA to retry.",
+          "reload_camera_delay_sec": "Wait time after printer power-on to let the camera finish booting before reloading its integration.",
+          "notify_targets": "Mobile app services (notify.mobile_app_*) to receive print alerts. You can customize individual events anytime in Configure → Notifications.",
+          "enable_spoolman": "Track spool weights, auto-sync IFS colors, scan QR codes, and warn if a print needs more filament than loaded.",
+          "enable_timelapse": "Captures frames automatically By Layer (default) and compiles MP4 videos automatically when prints finish or cancel.",
+          "enable_recording": "Records entire print jobs with low-CPU ffmpeg stream copy and automatically deletes old files after your retention window.",
+          "enable_obico": "Starts/stops your Obico ML app with the printer to save RAM and alerts/pauses on detected spaghetti."
         }
       },
       "spoolman": {
-        "title": "Filament Manager (Spoolman / 3D Print Log)",
-        "description": "Connect a self-hosted Spoolman server or your 3D Print Log Spoolman URL (`https://printer-id:secret@api.3dprintlog.com/spoolman`). Credentials embedded in 3D Print Log URLs are kept private.",
+        "title": "Filament Tracking (Spoolman / 3D Print Log)",
+        "description": "Connect your self-hosted **Spoolman** server or **3D Print Log** Spoolman URL so every print's filament usage and IFS color swaps are tracked automatically.",
         "data": {
           "filament_provider": "Filament Manager Provider",
           "spoolman_url": "Server URL (Spoolman or 3D Print Log)",
-          "purge_mm_per_swap": "Purge Waste per IFS Swap (mm)",
+          "enable_insufficient_filament": "Warn If Loaded Spool (+ Matching Backup) Cannot Finish Print",
+          "filament_auto_pause": "Automatically Pause Print on Insufficient Filament",
           "filament_safety_margin_g": "Insufficient Filament Safety Margin (g)",
-          "snap_printer_colors": "Snap Colors to AD5X 24-Color Palette",
+          "purge_mm_per_swap": "Purge Waste per IFS Color Swap (mm)",
+          "snap_printer_colors": "Snap Spool Colors to AD5X 24-Color Palette",
           "spoolman_location_prefix": "Active Slot Location Prefix",
           "enable_esphome_nfc": "Advanced: Enable ESPHome Hardware NFC Reader",
-          "esphome_nfc_device_id": "Advanced: Filter to Specific ESPHome Device ID (Optional)"
+          "esphome_nfc_device_id": "Advanced: Limit to Specific ESPHome Device ID (Optional)"
+        },
+        "data_description": {
+          "filament_provider": "Pick self-hosted Spoolman or 3D Print Log (links open 3dprintlog.com/materials safely without exposing your URL token).",
+          "spoolman_url": "Spoolman example: http://192.168.1.50:7912 — 3D Print Log example: https://printer-id:secret@api.3dprintlog.com/spoolman",
+          "enable_insufficient_filament": "Checks job weight at print start against the loaded spool PLUS any other IFS slot with matching material and color (AD5X auto-switch backup).",
+          "filament_auto_pause": "If enabled, immediately pauses the print when insufficient filament is detected instead of only notifying.",
+          "filament_safety_margin_g": "Extra buffer grams required on top of the slicer's estimate before warning (default 10g).",
+          "purge_mm_per_swap": "Accounting value deducted per color swap so Spoolman stays accurate (~200mm ≈ 0.6g of PLA poop). Does not change printer hardware purge.",
+          "snap_printer_colors": "Matches custom hex colors to the nearest official AD5X touchscreen palette color.",
+          "spoolman_location_prefix": "Spoolman location set while loaded (e.g. 'AD5X Slot 1'); previous shelf/drybox location is restored on unload.",
+          "enable_esphome_nfc": "Only enable if you have a dedicated ESPHome PN532 hardware NFC reader next to your printer.",
+          "esphome_nfc_device_id": "Leave blank to accept tag_scanned events from any ESPHome reader, or enter a specific HA device ID."
         }
       },
       "camera": {
         "title": "Cameras, Recording & Timelapses",
-        "description": "Optionally pick both a Main HD camera (e.g. ONVIF Profile 0) and a Remote/Mobile Optimized camera (e.g. ONVIF Profile 1) for automatic low-bandwidth mobile viewing.",
+        "description": "Link your printer camera(s). Adding a second lower-resolution stream (e.g., **ONVIF Profile 1**) lets dashboards automatically switch to a low-bandwidth feed whenever you connect remotely on mobile data!",
         "data": {
           "camera_mode": "Active Camera Mode",
-          "external_camera_entity": "External Main Camera Entity — HD / Profile 0 (Optional)",
-          "external_camera_remote_entity": "External Remote/Mobile Camera Entity — SD / Profile 1 (Optional)",
-          "external_stream_url": "External Raw RTSP / HTTP Stream URL (Optional)",
-          "external_camera_switch": "External Camera Power Switch (Optional)",
+          "external_camera_entity": "Main External Camera — HD / Profile 0 (Optional)",
+          "external_camera_remote_entity": "Remote / Mobile Camera — SD / Profile 1 (Optional)",
+          "external_stream_url": "External Raw RTSP / HTTP URL (Only if not already an HA Camera)",
+          "external_camera_switch": "Separate External Camera Power Switch (Optional)",
           "native_stream_override": "Native Printer Stream URL Override (Blank = Auto)",
-          "timelapse_fps": "Timelapse Framerate (FPS)",
+          "timelapse_fps": "Timelapse Video Framerate (FPS)",
           "timelapse_output_dir": "Timelapse Save Directory",
           "timelapse_crop": "Optional External Crop Filter (w:h:x:y)",
           "recording_camera_source": "Full-Print Recording Camera Source",
           "recording_retention_days": "Keep Full-Print Recordings For (Days)",
           "recording_output_dir": "Full-Print Recordings Save Directory"
+        },
+        "data_description": {
+          "external_camera_entity": "Primary high-resolution camera used on local Wi-Fi/LAN and for snapshots.",
+          "external_camera_remote_entity": "Optimized sub-stream (e.g. ONVIF Profile 1) automatically used when viewing Home Assistant externally on mobile data.",
+          "external_camera_switch": "Only needed if your camera has its own separate smart switch; leave blank if powered directly by the printer.",
+          "timelapse_output_dir": "Saved under /media/... so timelapses are immediately playable in Home Assistant's Media Browser.",
+          "timelapse_crop": "Optional ffmpeg crop geometry (e.g. 1280:720:320:180) to frame just the build plate. Leave blank for full frame.",
+          "recording_retention_days": "Continuous full-print MP4 recordings older than this many days are automatically deleted."
         }
       },
       "obico": {
-        "title": "Obico ML Configuration",
-        "description": "Link your Obico ML Supervisor App (Add-on) and entities for automated spaghetti detection and RAM management.",
+        "title": "Obico ML AI Failure Guard",
+        "description": "Connect your **Obico ML** add-on and entities. Obico stays active whenever the printer is turned on, stops automatically after power-off to free host RAM, and notifies you by default if print failure/spaghetti is detected.",
         "data": {
           "obico_addon_slug": "Obico ML Supervisor App / Add-on (Optional)",
-          "obico_camera_entity": "Obico Annotated Camera",
+          "obico_camera_entity": "Obico Annotated Detection Camera",
           "obico_switch_entity": "Obico API Communication Switch",
-          "obico_error_binary_sensor": "Obico Error Binary Sensor",
+          "obico_error_binary_sensor": "Obico Error Detected Binary Sensor",
           "obico_confidence_sensor": "Obico Failure Confidence Sensor",
-          "obico_stop_delay_sec": "Stop Obico App Delay After Offline (seconds)"
+          "obico_stop_delay_sec": "Stop Obico App Delay After Printer Offline (seconds)"
+        },
+        "data_description": {
+          "obico_addon_slug": "Starts when the printer powers on and stops after offline delay to reclaim ~1–2 GB of RAM.",
+          "obico_camera_entity": "Used for the Obico ML live camera pill and to attach annotated bounding-box snapshots to failure alerts.",
+          "obico_switch_entity": "Kept ON automatically whenever the printer is powered on and turned OFF when powered off."
         }
       }
     },
     "error": {
-      "cannot_connect": "Could not reach the printer on port 8898. Check IP & LAN Mode, or uncheck 'Validate connection now' if powered off.",
+      "cannot_connect": "Could not reach the printer on port 8898. Check IP & LAN Mode, or uncheck 'Test connection right now' if powered off.",
       "invalid_auth": "Printer rejected the Serial Number or LAN Check Code.",
       "missing_host_or_serial": "Please enter both Printer IP Address and Serial Number.",
       "spoolman_unreachable": "Could not connect to Spoolman / 3D Print Log endpoint. Check the URL and credentials."
     },
     "abort": {
-      "already_configured": "This FlashForge printer serial number is already configured."
+      "already_configured": "This FlashForge printer is already configured."
     }
   },
   "options": {
     "step": {
       "init": {
         "title": "Configure FlashForge Printer",
-        "description": "Jump directly to the settings page you want to update:",
+        "description": "Jump directly to the exact section you want to adjust:",
         "menu_options": {
           "connection": "🖨️ Connection, Printer Model & HTTPS URL",
-          "power": "🔌 Smart Plug, Cooldown & Camera Auto-Reload",
-          "filament": "🧵 Filament (Spoolman / 3D Print Log) & ESPHome NFC",
+          "power": "🔌 Smart Plug, Cooldown, Idle Auto-Off & Camera Reload",
+          "filament": "🧵 Filament (Spoolman / 3D Print Log), Low-Fil Check & ESPHome NFC",
           "camera": "📷 Cameras (HD/SD), Full-Print Recording & Timelapses",
           "obico": "🧠 Obico ML Failure Guard",
           "notifications": "🔔 Notification Settings (FlashForge App Replacement)",
@@ -106,51 +175,72 @@
       },
       "connection": {
         "title": "Connection, Model & External HTTPS URL",
-        "description": "Update IP address, check code, printer model, or set a custom External HTTPS URL for mobile QR code scanning.",
+        "description": "Update network settings, printer model, or set a custom External HTTPS URL so mobile QR code scanning works even when browsing HA over local HTTP.",
         "data": {
           "host": "Printer IP Address / Hostname",
           "check_code": "LAN Check Code",
           "printer_model": "Printer Model",
           "external_url_override": "External HTTPS URL Override for QR Scanner (Blank = Use HA External URL)"
+        },
+        "data_description": {
+          "external_url_override": "Mobile browsers require HTTPS for camera QR scanning. Leave blank to auto-use Home Assistant's External URL (Nabu Casa / reverse proxy)."
         }
       },
       "power": {
-        "title": "Smart Plug, Cooldown & Camera Auto-Reload",
-        "description": "Configure thermal power-off safety and automatically reload your ONVIF/external camera integration when the printer powers on.",
+        "title": "Smart Plug, Cooldown, Idle Auto-Off & Camera Reload",
+        "description": "Configure thermal power-off protection, post-print or idle automatic shutdown, and automatic ONVIF camera refresh when the printer boots.",
         "data": {
           "smart_plug_entity": "Printer Smart Plug Switch (Optional)",
           "cooldown_temp": "Safe Power-Off Cooldown Threshold (°C)",
-          "reload_camera_on_power": "Reload External Camera Integration When Printer Powers On",
+          "auto_power_off_after_print": "Automatically Power Off After Every Completed Print",
+          "idle_power_off_enabled": "Automatically Power Off When Idle (No Active Print)",
+          "idle_power_off_minutes": "Idle Auto Power-Off Timeout (minutes)",
+          "reload_camera_on_power": "Auto-Reload External Camera Integration on Power-On",
           "reload_camera_delay_sec": "Camera Reload Delay After Power-On (seconds)"
+        },
+        "data_description": {
+          "cooldown_temp": "Minimum safe nozzle temperature before cutting power. Clicking Power Off while hotter opens a safe 'Turn Off When Safe' prompt.",
+          "auto_power_off_after_print": "Automatically cools down and turns off the smart plug after every completed print.",
+          "idle_power_off_enabled": "Powers off the printer if it sits idle with no active print for the timeout below (only once nozzle is below cooldown temp).",
+          "reload_camera_on_power": "Reloads your external camera's HA integration after printer power-on so printer-powered ONVIF cameras reconnect immediately."
         }
       },
       "filament": {
-        "title": "Filament Tracking (Spoolman / 3D Print Log) & ESPHome NFC",
-        "description": "Switch between self-hosted Spoolman and 3D Print Log, tune swap purge & low-filament margins, or enable an ESPHome hardware NFC reader.",
+        "title": "Filament (Spoolman / 3D Print Log), Low-Fil Check & ESPHome NFC",
+        "description": "Configure your Spoolman or 3D Print Log connection, swap purge accounting, 24-color palette locking, insufficient-filament warnings, and optional ESPHome NFC reader.",
         "data": {
           "enable_spoolman": "Enable Filament Tracking",
           "filament_provider": "Filament Manager Provider",
           "spoolman_url": "Server URL (Spoolman or 3D Print Log)",
-          "purge_mm_per_swap": "Purge Waste per IFS Swap (mm)",
+          "enable_insufficient_filament": "Warn If Loaded Spool (+ Matching Backup) Cannot Finish Print",
+          "filament_auto_pause": "Automatically Pause Print on Insufficient Filament",
           "filament_safety_margin_g": "Insufficient Filament Safety Margin (g)",
-          "snap_printer_colors": "Snap Colors to AD5X 24-Color Palette",
+          "purge_mm_per_swap": "Purge Waste per IFS Color Swap (mm)",
+          "snap_printer_colors": "Snap Spool Colors to AD5X 24-Color Palette",
           "spoolman_location_prefix": "Active Slot Location Prefix",
           "enable_esphome_nfc": "Advanced: Enable ESPHome Hardware NFC Reader",
           "esphome_nfc_device_id": "Advanced: Filter to Specific ESPHome Device ID (Optional)"
+        },
+        "data_description": {
+          "enable_insufficient_filament": "Automatically verifies filament at print start, pooling any second IFS spool of matching material & color.",
+          "filament_auto_pause": "Immediately pauses the print if insufficient filament is detected at start.",
+          "purge_mm_per_swap": "Estimated purge waste per color change (~200mm ≈ 0.6g PLA) deducted for Spoolman/3D Print Log accuracy.",
+          "snap_printer_colors": "Locks assigned colors to the closest color in the AD5X 24-color firmware palette.",
+          "enable_esphome_nfc": "Enable only if using an ESPHome PN532 hardware NFC scanner."
         }
       },
       "camera": {
         "title": "Cameras (HD/SD), Full-Print Recording & Timelapses",
-        "description": "Configure main HD and remote/mobile SD cameras, timelapse settings, and full-print continuous recording retention.",
+        "description": "Set up main HD & remote/mobile SD cameras, automatic By-Layer timelapses, and continuous full-print recording with auto-cleanup.",
         "data": {
           "enable_camera": "Enable Camera Integration",
-          "enable_timelapse": "Enable Timelapse Studio",
+          "enable_timelapse": "Enable Automatic Timelapses (By Layer → MP4)",
           "enable_recording": "Enable Full-Print Continuous Recording",
           "camera_mode": "Active Camera Mode",
-          "external_camera_entity": "External Main Camera Entity — HD / Profile 0 (Optional)",
-          "external_camera_remote_entity": "External Remote/Mobile Camera Entity — SD / Profile 1 (Optional)",
+          "external_camera_entity": "Main External Camera — HD / Profile 0 (Optional)",
+          "external_camera_remote_entity": "Remote / Mobile Camera — SD / Profile 1 (Optional)",
           "external_stream_url": "External Raw RTSP / HTTP Stream URL (Optional)",
-          "external_camera_switch": "External Camera Power Switch (Optional)",
+          "external_camera_switch": "Separate External Camera Power Switch (Optional)",
           "native_stream_override": "Native Printer Stream URL Override (Blank = Auto)",
           "timelapse_fps": "Timelapse Framerate (FPS)",
           "timelapse_output_dir": "Timelapse Save Directory",
@@ -158,10 +248,16 @@
           "recording_camera_source": "Full-Print Recording Camera Source",
           "recording_retention_days": "Keep Full-Print Recordings For (Days)",
           "recording_output_dir": "Full-Print Recordings Save Directory"
+        },
+        "data_description": {
+          "enable_timelapse": "Defaults to By Layer capture and automatically compiles to MP4 on print completion or cancellation.",
+          "external_camera_remote_entity": "Automatically selected on Lovelace cards when viewing remotely over mobile data.",
+          "recording_retention_days": "Full-print MP4 recordings older than this are pruned automatically."
         }
       },
       "obico": {
         "title": "Obico ML Settings",
+        "description": "Obico detection stays active whenever your printer is turned on and stops automatically after power-off to save RAM.",
         "data": {
           "enable_obico": "Enable Obico ML Failure Guard",
           "obico_addon_slug": "Obico ML Supervisor App / Add-on (Optional)",
@@ -174,7 +270,7 @@
       },
       "notifications": {
         "title": "Notification Settings",
-        "description": "Choose your mobile notification targets and toggle exactly which printer events send push alerts (replacing the stock FlashForge app).",
+        "description": "Choose your mobile notification targets and toggle exactly which printer events send push alerts to replace the stock FlashForge app.",
         "data": {
           "notify_targets": "Mobile Notification Targets",
           "notify_attach_snapshot": "Attach Camera Snapshot to Completion & Error Alerts",
@@ -186,28 +282,27 @@
           "notify_insufficient_filament": "Warn When Spool (+ Backup) Has Insufficient Filament",
           "notify_obico_alert": "Notify on Obico ML Spaghetti Alerts",
           "notify_timelapse_ready": "Notify When Timelapse Video Finishes Compiling",
-          "notify_firmware_update": "Notify When Firmware Updates Are Available",
           "notify_auto_power_off": "Notify When Printer Powers Off Automatically"
         }
       },
       "orca_device": {
         "title": "OrcaSlicer Device Web Page",
-        "description": "Paste this URL into OrcaSlicer's Printer Connection → **Device UI** field (no Home Assistant login required):\n\n`{device_url}`\n\nChoose which widgets are shown by default (you can also customize them live on the page):",
+        "description": "Paste this URL into OrcaSlicer's Printer Connection → **Device UI** field (works natively inside OrcaSlicer with no Home Assistant login):\n\n`{device_url}`\n\nChoose which widgets appear by default (you can also customize them live on the page):",
         "data": {
           "orca_widgets": "Visible Widgets on OrcaSlicer Device Page"
         }
       },
       "modules": {
         "title": "Enable / Disable Optional Modules",
+        "description": "Turn entire feature modules on or off. Disabled modules do not create entities.",
         "data": {
-          "enable_spoolman": "Enable Filament Tracking (Spoolman / 3D Print Log)",
-          "enable_camera": "Enable Camera Integration",
-          "enable_timelapse": "Enable Timelapse Studio",
-          "enable_recording": "Enable Full-Print Continuous Video Recording",
-          "enable_obico": "Enable Obico ML Failure Guard",
-          "enable_files": "Enable Printer File Browser & Print Launcher",
-          "enable_gcode_console": "Enable Raw G-Code TCP Console (:8899)",
-          "enable_firmware_check": "Enable FlashForge OTA Firmware Checker"
+          "enable_spoolman": "Filament Tracking (Spoolman / 3D Print Log)",
+          "enable_camera": "Camera Integration",
+          "enable_timelapse": "Automatic Timelapses (By Layer → MP4)",
+          "enable_recording": "Full-Print Continuous Video Recording",
+          "enable_obico": "Obico ML Failure Guard",
+          "enable_files": "Printer File Browser & Print Launcher",
+          "enable_gcode_console": "Raw G-Code TCP Console (:8899)"
         }
       }
     },

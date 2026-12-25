@@ -1,4 +1,4 @@
-"""Number platform for FlashForge temperatures, print overrides, cooldown, recording retention, purge, and Obico."""
+"""Number platform for FlashForge temperatures, print overrides, cooldown, recording retention, and Obico."""
 
 from __future__ import annotations
 
@@ -164,20 +164,6 @@ NUMBERS: tuple[FlashForgeNumberDescription, ...] = (
         value_fn=lambda c: float(c.recorder_manager.retention_days),
         set_fn=lambda c, v: c.async_update_persistent_state({"recording_retention_days": int(round(v))}),
         enabled_fn=lambda c: c.recorder_manager.enabled,
-    ),
-    FlashForgeNumberDescription(
-        key="purge_mm_per_swap",
-        name="IFS Purge Waste per Swap",
-        icon="mdi:printer-3d-nozzle-alert-outline",
-        native_min_value=0,
-        native_max_value=1500,
-        native_step=10,
-        native_unit_of_measurement=UnitOfLength.MILLIMETERS,
-        mode=NumberMode.BOX,
-        require_online=False,
-        value_fn=lambda c: round(c.purge_mm_per_swap, 0),
-        set_fn=lambda c, v: c.async_update_persistent_state({"purge_mm_per_swap": round(float(v), 1)}),
-        enabled_fn=lambda c: c.spoolman_enabled and c.capabilities.has_ifs,
     ),
     FlashForgeNumberDescription(
         key="obico_confidence_threshold",

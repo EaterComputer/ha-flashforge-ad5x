@@ -31,12 +31,13 @@ from .const import (
     CONF_CHECK_CODE,
     CONF_ENABLE_ESPHOME_NFC,
     CONF_ENABLE_FILES,
-    CONF_ENABLE_FIRMWARE_CHECK,
     CONF_ENABLE_GCODE_CONSOLE,
+    CONF_ENABLE_INSUFFICIENT_FILAMENT,
     CONF_ENABLE_SPOOLMAN,
     CONF_ESPHOME_NFC_DEVICE_ID,
     CONF_EXTERNAL_CAMERA_ENTITY,
     CONF_EXTERNAL_URL_OVERRIDE,
+    CONF_FILAMENT_AUTO_PAUSE,
     CONF_FILAMENT_PROVIDER,
     CONF_FILAMENT_SAFETY_MARGIN_G,
     CONF_HOST,
@@ -154,7 +155,6 @@ class FlashForgeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.thumbnail_bytes: bytes | None = None
         self.thumbnail_filename: str = ""
         self.last_gcode_response: str = ""
-        self.firmware_info: dict[str, Any] = {"up_to_date": True, "packages": {}, "release_notes": ""}
         self.last_filament_check: dict[str, Any] = {"sufficient": True, "checked_file": "", "issues": []}
         self.manual_extruder_target: int = 0
         self.manual_bed_target: int = 0
@@ -240,19 +240,18 @@ class FlashForgeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
 
     @property
-    def firmware_check_enabled(self) -> bool:
-        return bool(self.get_conf(CONF_ENABLE_FIRMWARE_CHECK, False))
+    def insufficient_filament_check_enabled(self) -> bool:
+        return bool(
+            self.spoolman_enabled
+            and self.get_conf(CONF_ENABLE_INSUFFICIENT_FILAMENT, True)
+        )
 
     @property
     def snap_printer_colors(self) -> bool:
-        if "snap_printer_colors" in self.persistent_state:
-            return bool(self.persistent_state["snap_printer_colors"])
         return bool(self.get_conf(CONF_SNAP_PRINTER_COLORS, True))
 
     @property
     def purge_mm_per_swap(self) -> float:
-        if "purge_mm_per_swap" in self.persistent_state:
-            return float(self.persistent_state["purge_mm_per_swap"])
         return float(self.get_conf(CONF_PURGE_MM_PER_SWAP, DEFAULT_PURGE_MM_PER_SWAP))
 
     @property
@@ -263,7 +262,7 @@ class FlashForgeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     @property
     def filament_auto_pause_enabled(self) -> bool:
-        return bool(self.persistent_state.get("filament_auto_pause", False))
+        return bool(self.get_conf(CONF_FILAMENT_AUTO_PAUSE, False))
 
     @property
     def orca_widgets(self) -> list[str]:
@@ -564,6 +563,7 @@ class FlashForgeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         await self._async_process_status_and_layers(detail, status)
         await self._async_process_ifs_slots(detail, status)
         await self._async_track_filament_usage(detail, status)
+        self.power_manager.on_telemetry_update(status)
 
         now_mono = time.monotonic()
         if just_came_online or (now_mono - self._last_aux_refresh_mono) >= 60.0:
@@ -628,9 +628,9 @@ class FlashForgeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         + (f" (est. {est_str})." if est_str != "0m" else "."),
                         tag=f"flashforge_job_{self.entry.entry_id}",
                     )
-                    # Check filament sufficiency (considering matching backup spools!)
+                    # Check filament sufficiency when enabled (considering matching backup spools!)
                     job_sig = f"{print_file}:{int(detail.get('estimatedTime') or 0)}"
-                    if job_sig != self._checked_print_job_id:
+                    if self.insufficient_filament_check_enabled and job_sig != self._checked_print_job_id:
                         self._checked_print_job_id = job_sig
                         self.hass.async_create_task(
                             self.async_check_filament_sufficiency(detail=detail, notify=True)
@@ -664,7 +664,7 @@ class FlashForgeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     self.hass.async_create_task(self.recorder_manager.async_stop_recording())
 
                 if status == "completed":
-                    self.timelapse_manager.on_print_completed()
+                    self.timelapse_manager.on_print_finished()
                     self.power_manager.on_print_completed()
                     snap = await self._async_capture_notification_snapshot()
                     elapsed_str = format_duration_short(detail.get("printDuration"))
@@ -676,6 +676,8 @@ class FlashForgeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         image=snap,
                     )
                 elif status in ("cancel", "cancelled", "error"):
+                    if status in ("cancel", "cancelled"):
+                        self.timelapse_manager.on_print_finished()
                     snap = await self._async_capture_notification_snapshot()
                     label = "Print Error" if status == "error" else "Print Canceled"
                     await self.async_notify_event(

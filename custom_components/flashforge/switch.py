@@ -1,4 +1,4 @@
-"""Switch platform for FlashForge light, filtration (5M Pro), safe power, recording, filament auto-pause, and Obico."""
+"""Switch platform for FlashForge light, filtration (5M Pro), safe power, recording, print options, and Obico."""
 
 from __future__ import annotations
 
@@ -150,6 +150,8 @@ class FlashForgePersistentToggleSwitch(CoordinatorEntity[FlashForgeCoordinator],
 
     @property
     def is_on(self) -> bool:
+        if self._key == "auto_power_off":
+            return self.coordinator.power_manager.auto_power_off_enabled
         if self._nested_dict:
             sub = self.coordinator.persistent_state.get(self._nested_dict) or {}
             return bool(sub.get(self._state_key, self._default))
@@ -211,29 +213,6 @@ async def async_setup_entry(
                 default=True,
             )
         )
-
-    if coordinator.spoolman_enabled:
-        entities.append(
-            FlashForgePersistentToggleSwitch(
-                coordinator,
-                key="filament_auto_pause",
-                name="Auto-Pause on Insufficient Filament",
-                icon="mdi:pause-octagon",
-                state_key="filament_auto_pause",
-                default=False,
-            )
-        )
-        if coordinator.capabilities.has_ifs:
-            entities.append(
-                FlashForgePersistentToggleSwitch(
-                    coordinator,
-                    key="snap_printer_colors",
-                    name="Snap Spool Colors to AD5X Palette",
-                    icon="mdi:palette",
-                    state_key="snap_printer_colors",
-                    default=True,
-                )
-            )
 
     if coordinator.files_enabled:
         entities.extend(

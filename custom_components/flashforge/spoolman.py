@@ -149,7 +149,7 @@ class SpoolmanClient:
 
         self.api_base_url = f"{safe_url}/api/v1"
         if self.provider == PROVIDER_3DPRINTLOG:
-            self.ui_base_url = "https://www.3dprintlog.com/spools"
+            self.ui_base_url = "https://www.3dprintlog.com/materials"
         else:
             self.ui_base_url = safe_url
 

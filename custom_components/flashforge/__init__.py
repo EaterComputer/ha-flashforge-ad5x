@@ -8,24 +8,24 @@ from typing import Any
 
 import voluptuous as vol
 
+from homeassistant import config_entries
 from homeassistant.components.frontend import add_extra_js_url
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import config_validation as cv, discovery_flow
+from homeassistant.helpers.typing import ConfigType
 
 from .const import (
     CARD_JS_URL,
     CARD_JS_VERSION,
-    CONF_NOTIFY_FIRMWARE_UPDATE,
     DOMAIN,
     PLATFORMS,
     SERVICE_ASSIGN_SPOOL,
     SERVICE_CHECK_FILAMENT,
-    SERVICE_CHECK_FIRMWARE,
     SERVICE_CONFIGURE_IFS_SLOT,
-    SERVICE_DOWNLOAD_FIRMWARE,
+    SERVICE_FORCE_POWER_OFF,
     SERVICE_IFS_LOAD_UNLOAD,
     SERVICE_JOG,
     SERVICE_RENAME_PRINTER,
@@ -37,6 +37,7 @@ from .const import (
     STATIC_URL_BASE,
 )
 from .coordinator import FlashForgeCoordinator
+from .discovery import async_discover_printers
 from .http_views import (
     FlashForgeDeviceApiView,
     FlashForgeDeviceCameraProxyView,
@@ -204,44 +205,14 @@ def _register_domain_services(hass: HomeAssistant) -> None:
         await coord.api.async_rename_printer(str(call.data["name"]))
         await coord.async_request_refresh()
 
-    async def _handle_check_firmware(call: ServiceCall) -> ServiceResponse:
-        coord = _resolve_service_coordinator(hass, call)
-        detail = (coord.data or {}).get("detail") or {}
-        cur_sw = str(call.data.get("current_software") or detail.get("firmwareVersion") or "3.1.5")
-        info = await coord.api.async_check_firmware_updates(
-            current_software=cur_sw,
-            ota_pid=coord.capabilities.ota_pid,
-            ota_printer_name=coord.capabilities.ota_printer_name,
-        )
-        coord.firmware_info = info
-        coord.async_update_listeners()
-        if not info.get("up_to_date", True):
-            await coord.async_notify_event(
-                CONF_NOTIFY_FIRMWARE_UPDATE,
-                title=f"⬆️ Firmware Update Available — {coord.printer_name}",
-                message=f"Found {len(info.get('packages', {}))} firmware update(s) for {coord.capabilities.display_name}.",
-                tag=f"flashforge_fw_{coord.entry.entry_id}",
-            )
-        return info
-
-    async def _handle_download_firmware(call: ServiceCall) -> None:
-        coord = _resolve_service_coordinator(hass, call)
-        url = str(call.data["url"]).strip()
-        filename = str(call.data.get("filename") or url.rsplit("/", 1)[-1] or "flashforge_update.tgz")
-        dest = Path(hass.config.path("www", "ff_updates", filename))
-        await coord.api.async_download_firmware(url, dest)
-        await coord.async_notify_event(
-            CONF_NOTIFY_FIRMWARE_UPDATE,
-            title="✅ FlashForge Firmware Downloaded",
-            message=f"Saved **{filename}** to `/local/ff_updates/{filename}`.",
-            tag=f"flashforge_fw_dl_{coord.entry.entry_id}",
-            click_url=f"/local/ff_updates/{filename}",
-        )
-
     async def _handle_schedule_cooldown_off(call: ServiceCall) -> ServiceResponse:
         coord = _resolve_service_coordinator(hass, call)
         status = await coord.power_manager.async_schedule_cooldown_power_off()
         return {"status": status}
+
+    async def _handle_force_power_off(call: ServiceCall) -> None:
+        coord = _resolve_service_coordinator(hass, call)
+        await coord.power_manager.async_safe_turn_off(force=True)
 
     async def _handle_check_filament(call: ServiceCall) -> ServiceResponse:
         coord = _resolve_service_coordinator(hass, call)
@@ -358,29 +329,16 @@ def _register_domain_services(hass: HomeAssistant) -> None:
     )
     hass.services.async_register(
         DOMAIN,
-        SERVICE_CHECK_FIRMWARE,
-        _handle_check_firmware,
-        schema=vol.Schema({vol.Optional("entry_id"): cv.string, vol.Optional("current_software"): cv.string}),
-        supports_response=SupportsResponse.OPTIONAL,
-    )
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_DOWNLOAD_FIRMWARE,
-        _handle_download_firmware,
-        schema=vol.Schema(
-            {
-                vol.Optional("entry_id"): cv.string,
-                vol.Required("url"): cv.string,
-                vol.Optional("filename"): cv.string,
-            }
-        ),
-    )
-    hass.services.async_register(
-        DOMAIN,
         SERVICE_SCHEDULE_COOLDOWN_OFF,
         _handle_schedule_cooldown_off,
         schema=vol.Schema({vol.Optional("entry_id"): cv.string}),
         supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_FORCE_POWER_OFF,
+        _handle_force_power_off,
+        schema=vol.Schema({vol.Optional("entry_id"): cv.string}),
     )
     hass.services.async_register(
         DOMAIN,
@@ -397,6 +355,40 @@ def _register_domain_services(hass: HomeAssistant) -> None:
     )
 
     hass.data[_SERVICES_REGISTERED_KEY] = True
+
+
+async def _async_background_lan_discovery(hass: HomeAssistant) -> None:
+    """Scan local LAN for FlashForge printers and surface unconfigured units on Devices & Services."""
+    try:
+        printers = await async_discover_printers(hass, timeout=2.5)
+    except Exception as err:  # noqa: BLE001
+        _LOGGER.debug("FlashForge background LAN discovery error: %s", err)
+        return
+
+    for printer in printers:
+        if not printer.serial_number or not printer.ip_address:
+            continue
+        discovery_flow.async_create_flow(
+            hass,
+            DOMAIN,
+            context={"source": config_entries.SOURCE_INTEGRATION_DISCOVERY},
+            data={
+                "ip_address": printer.ip_address,
+                "serial_number": printer.serial_number,
+                "name": printer.name,
+                "model_key": printer.model_key,
+                "model_label": printer.model_label,
+                "http_port": printer.http_port,
+                "tcp_port": printer.tcp_port,
+            },
+        )
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Set up the FlashForge domain and kick off background LAN discovery."""
+    hass.data.setdefault(DOMAIN, {})
+    hass.async_create_task(_async_background_lan_discovery(hass))
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

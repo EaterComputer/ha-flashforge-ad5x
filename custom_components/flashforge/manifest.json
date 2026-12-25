@@ -5,10 +5,17 @@
   "codeowners": ["@EaterComputer"],
   "config_flow": true,
   "dependencies": ["frontend", "http"],
+  "dhcp": [
+    {"macaddress": "88A9A7*"},
+    {"hostname": "flashforge*"},
+    {"hostname": "ad5x*"},
+    {"hostname": "adventurer*"},
+    {"hostname": "creator5*"}
+  ],
   "documentation": "https://github.com/EaterComputer/ha-flashforge",
   "integration_type": "device",
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/EaterComputer/ha-flashforge/issues",
   "requirements": [],
-  "version": "2.0.0"
+  "version": "2.1.0"
 }

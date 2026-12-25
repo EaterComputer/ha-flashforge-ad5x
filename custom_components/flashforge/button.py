@@ -1,4 +1,4 @@
-"""Button platform for FlashForge job controls, scheduled cooldown power-off, camera reload, IFS, and timelapses."""
+"""Button platform for FlashForge job controls, scheduled cooldown power-off, camera reload, and IFS."""
 
 from __future__ import annotations
 
@@ -35,17 +35,6 @@ async def _start_selected_print(c: FlashForgeCoordinator) -> None:
         use_matl_station=c.capabilities.has_ifs,
     )
     await c.async_request_refresh()
-
-
-async def _check_firmware_btn(c: FlashForgeCoordinator) -> None:
-    detail = (c.data or {}).get("detail") or {}
-    cur_sw = str(detail.get("firmwareVersion") or "3.1.5")
-    c.firmware_info = await c.api.async_check_firmware_updates(
-        current_software=cur_sw,
-        ota_pid=c.capabilities.ota_pid,
-        ota_printer_name=c.capabilities.ota_printer_name,
-    )
-    c.async_update_listeners()
 
 
 async def _reload_camera_btn(c: FlashForgeCoordinator) -> None:
@@ -128,22 +117,6 @@ BUTTONS: tuple[FlashForgeButtonDescription, ...] = (
         require_online=False,
         enabled_fn=lambda c: c.spoolman_enabled,
     ),
-    FlashForgeButtonDescription(
-        key="check_filament",
-        name="Check Filament Sufficiency",
-        icon="mdi:scale-balance",
-        press_fn=lambda c: c.async_check_filament_sufficiency(notify=True),
-        require_online=False,
-        enabled_fn=lambda c: c.spoolman_enabled,
-    ),
-    FlashForgeButtonDescription(
-        key="check_firmware",
-        name="Check for Firmware Updates",
-        icon="mdi:cloud-sync-outline",
-        press_fn=_check_firmware_btn,
-        require_online=False,
-        enabled_fn=lambda c: c.firmware_check_enabled,
-    ),
 )
 
 
@@ -211,47 +184,6 @@ class FlashForgeIfsSlotLoadUnloadButton(
         }
 
 
-class FlashForgeTimelapseActionButton(
-    CoordinatorEntity[FlashForgeCoordinator], ButtonEntity
-):
-    _attr_has_entity_name = True
-
-    def __init__(self, coordinator: FlashForgeCoordinator, channel_key: str, action: str) -> None:
-        super().__init__(coordinator)
-        self.channel_key = channel_key
-        self.tl_action = action
-        ch = coordinator.timelapse_manager.channels[channel_key]
-        suffix = f" ({ch.label})" if len(coordinator.timelapse_manager.channels) > 1 else ""
-        labels = {
-            "snapshot": ("Timelapse Capture Snapshot", "mdi:camera-plus-outline"),
-            "compile": ("Timelapse Compile MP4", "mdi:movie-roll"),
-            "clear": ("Timelapse Clear Snapshots", "mdi:delete-sweep-outline"),
-        }
-        title, icon = labels[action]
-        self._key = f"timelapse_{action}_{channel_key}"
-        self._attr_name = f"{title}{suffix}"
-        self._attr_icon = icon
-        self._attr_unique_id = f"{coordinator.entry.entry_id}_{self._key}"
-        self._attr_device_info = coordinator.device_info
-
-    async def async_press(self) -> None:
-        tm = self.coordinator.timelapse_manager
-        if self.tl_action == "snapshot":
-            await tm.async_capture_snapshot(self.channel_key)
-        elif self.tl_action == "compile":
-            await tm.async_compile_video(self.channel_key, clear_after=True)
-        elif self.tl_action == "clear":
-            await tm.async_clear_snapshots(self.channel_key)
-
-    @property
-    def extra_state_attributes(self) -> dict[str, Any]:
-        return {
-            "ff_entry_id": self.coordinator.entry.entry_id,
-            "ff_key": self._key,
-            "channel": self.channel_key,
-        }
-
-
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
@@ -266,10 +198,5 @@ async def async_setup_entry(
         for slot_id in coordinator.slot_ids:
             entities.append(FlashForgeIfsSlotLoadUnloadButton(coordinator, slot_id, unload=False))
             entities.append(FlashForgeIfsSlotLoadUnloadButton(coordinator, slot_id, unload=True))
-
-    if coordinator.timelapse_manager.enabled:
-        for ch_key in coordinator.timelapse_manager.channels:
-            for act in ("snapshot", "compile", "clear"):
-                entities.append(FlashForgeTimelapseActionButton(coordinator, ch_key, act))
 
     async_add_entities(entities)

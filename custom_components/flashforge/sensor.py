@@ -98,6 +98,10 @@ def _status_attrs(coord: FlashForgeCoordinator) -> dict[str, Any]:
         "ifs_step": IFS_STATE_STEPS.get(step_id, f"Step {step_id}") if matl else "Idle",
         "current_load_slot": int(matl.get("currentLoadSlot") or 0) if isinstance(matl, dict) else 0,
         "waiting_for_cooldown": coord.power_manager.waiting_for_cooldown,
+        "cooldown_temp": coord.power_manager.cooldown_temp,
+        "extruder_temp": round(coord.extruder_temp, 1) if coord.printer_online else 0.0,
+        "idle_power_off_enabled": coord.power_manager.idle_power_off_enabled,
+        "idle_power_off_minutes": coord.power_manager.idle_power_off_minutes,
         "is_recording": coord.recorder_manager.is_recording,
         "filament_check": coord.last_filament_check,
         "slots_summary": slots_summary,
@@ -113,6 +117,7 @@ def _status_attrs(coord: FlashForgeCoordinator) -> dict[str, Any]:
             "smart_plug": bool(coord.power_manager.has_smart_plug),
             "smart_plug_entity": coord.get_conf(CONF_SMART_PLUG_ENTITY) or "",
             "spoolman": coord.spoolman_enabled,
+            "insufficient_filament": coord.insufficient_filament_check_enabled,
             "esphome_nfc": coord.esphome_nfc_enabled,
             "camera": bool(coord.get_conf(CONF_ENABLE_CAMERA, False)),
             "camera_mode": coord.get_conf(CONF_CAMERA_MODE) or "external",
@@ -128,7 +133,6 @@ def _status_attrs(coord: FlashForgeCoordinator) -> dict[str, Any]:
             "obico_confidence_sensor": coord.get_conf(CONF_OBICO_CONFIDENCE_SENSOR) or "",
             "files": coord.files_enabled,
             "gcode_console": coord.gcode_console_enabled,
-            "firmware_check": coord.firmware_check_enabled,
         },
     }
 
@@ -344,22 +348,6 @@ SENSORS: tuple[FlashForgeSensorDescription, ...] = (
         value_fn=lambda c: (c.last_gcode_response[:250] if c.last_gcode_response else "Idle"),
         attrs_fn=lambda c: {"full_response": c.last_gcode_response},
         enabled_fn=lambda c: c.gcode_console_enabled,
-    ),
-    FlashForgeSensorDescription(
-        key="firmware_status",
-        name="Firmware Update Status",
-        icon="mdi:package-up",
-        value_fn=lambda c: (
-            "Up to date"
-            if c.firmware_info.get("up_to_date", True)
-            else f"{len(c.firmware_info.get('packages', {}))} update(s) available"
-        ),
-        attrs_fn=lambda c: {
-            "installed_version": _detail(c).get("firmwareVersion") or "",
-            "packages": c.firmware_info.get("packages") or {},
-            "release_notes": c.firmware_info.get("release_notes") or "",
-        },
-        enabled_fn=lambda c: c.firmware_check_enabled,
     ),
 )
 

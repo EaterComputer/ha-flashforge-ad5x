@@ -12,7 +12,7 @@ STORAGE_KEY_PREFIX = f"{DOMAIN}_state"
 STATIC_URL_BASE = f"/{DOMAIN}_static"
 CARD_JS_FILENAME = "flashforge-cards.js"
 CARD_JS_URL = f"{STATIC_URL_BASE}/{CARD_JS_FILENAME}"
-CARD_JS_VERSION = "2.0.0"
+CARD_JS_VERSION = "2.1.0"
 
 API_BASE = f"/api/{DOMAIN}"
 
@@ -181,9 +181,12 @@ CONF_NAME = "name"
 CONF_VALIDATE_NOW = "validate_now"
 CONF_EXTERNAL_URL_OVERRIDE = "external_url_override"
 
-# --- Power / Smart Plug & Camera Auto-Reload Config Keys ---
+# --- Power / Smart Plug, Idle Auto-Off & Camera Auto-Reload Config Keys ---
 CONF_SMART_PLUG_ENTITY = "smart_plug_entity"
 CONF_COOLDOWN_TEMP = "cooldown_temp"
+CONF_AUTO_POWER_OFF_AFTER_PRINT = "auto_power_off_after_print"
+CONF_IDLE_POWER_OFF_ENABLED = "idle_power_off_enabled"
+CONF_IDLE_POWER_OFF_MINUTES = "idle_power_off_minutes"
 CONF_RELOAD_CAMERA_ON_POWER = "reload_camera_on_power"
 CONF_RELOAD_CAMERA_DELAY_SEC = "reload_camera_delay_sec"
 
@@ -195,7 +198,6 @@ CONF_ENABLE_RECORDING = "enable_recording"
 CONF_ENABLE_OBICO = "enable_obico"
 CONF_ENABLE_FILES = "enable_files"
 CONF_ENABLE_GCODE_CONSOLE = "enable_gcode_console"
-CONF_ENABLE_FIRMWARE_CHECK = "enable_firmware_check"
 
 # --- Filament Management (Spoolman & 3D Print Log) ---
 CONF_FILAMENT_PROVIDER = "filament_provider"
@@ -206,6 +208,8 @@ CONF_SPOOLMAN_URL = "spoolman_url"
 CONF_PURGE_MM_PER_SWAP = "purge_mm_per_swap"
 CONF_SNAP_PRINTER_COLORS = "snap_printer_colors"
 CONF_SPOOLMAN_LOCATION_PREFIX = "spoolman_location_prefix"
+CONF_ENABLE_INSUFFICIENT_FILAMENT = "enable_insufficient_filament"
+CONF_FILAMENT_AUTO_PAUSE = "filament_auto_pause"
 CONF_FILAMENT_SAFETY_MARGIN_G = "filament_safety_margin_g"
 CONF_ENABLE_ESPHOME_NFC = "enable_esphome_nfc"
 CONF_ESPHOME_NFC_DEVICE_ID = "esphome_nfc_device_id"
@@ -249,7 +253,6 @@ CONF_NOTIFY_FILAMENT_LOADED = "notify_filament_loaded"
 CONF_NOTIFY_INSUFFICIENT_FILAMENT = "notify_insufficient_filament"
 CONF_NOTIFY_OBICO_ALERT = "notify_obico_alert"
 CONF_NOTIFY_TIMELAPSE_READY = "notify_timelapse_ready"
-CONF_NOTIFY_FIRMWARE_UPDATE = "notify_firmware_update"
 CONF_NOTIFY_AUTO_POWER_OFF = "notify_auto_power_off"
 
 # --- OrcaSlicer Device Page Customization ---
@@ -271,6 +274,7 @@ DEFAULT_NAME = "FlashForge Printer"
 DEFAULT_HTTP_PORT = 8898
 DEFAULT_TCP_PORT = 8899
 DEFAULT_COOLDOWN_TEMP = 50
+DEFAULT_IDLE_POWER_OFF_MINUTES = 30
 DEFAULT_RELOAD_CAMERA_DELAY_SEC = 20
 DEFAULT_PURGE_MM_PER_SWAP = 200.0
 DEFAULT_FILAMENT_SAFETY_MARGIN_G = 10.0
@@ -282,14 +286,6 @@ DEFAULT_RECORDING_RETENTION_DAYS = 3
 DEFAULT_OBICO_CONFIDENCE_THRESHOLD = 65.0
 DEFAULT_OBICO_COOLDOWN_MIN = 5.0
 DEFAULT_OBICO_STOP_DELAY_SEC = 120
-
-DEFAULT_UPDATE_SERVER_MODULAR = "https://cloud.sz3dp.com/api/v2.0/ota/versionCheck"
-DEFAULT_UPDATE_SERVER_GLOBAL_BASE = (
-    "https://api.flashforge.com/officialWebsite/firmwareControl/versionList"
-)
-DEFAULT_UPDATE_SERVER_DOWNLOAD_BASE = (
-    "https://api.flashforge.com/officialWebsite/firmwareControl/downloadList"
-)
 
 # --- Adaptive Polling Intervals (seconds) ---
 POLL_INTERVAL_PRINTING = 3
@@ -313,7 +309,7 @@ TIMELAPSE_MODES: list[str] = [
 
 # --- IFS Station Action & Step Maps ---
 IFS_STATE_ACTIONS: dict[int, str] = {
-    0: "Waiting",
+    0: "Idle",
     1: "Loading",
     2: "Unloading",
     3: "Canceling Load/Unload",
@@ -394,9 +390,8 @@ SERVICE_IFS_LOAD_UNLOAD = "ifs_load_unload"
 SERVICE_START_PRINT = "start_print"
 SERVICE_UPLOAD_FILE = "upload_file"
 SERVICE_RENAME_PRINTER = "rename_printer"
-SERVICE_CHECK_FIRMWARE = "check_firmware"
-SERVICE_DOWNLOAD_FIRMWARE = "download_firmware"
 SERVICE_SCHEDULE_COOLDOWN_OFF = "schedule_cooldown_power_off"
+SERVICE_FORCE_POWER_OFF = "force_power_off"
 SERVICE_CHECK_FILAMENT = "check_filament_sufficiency"
 
 

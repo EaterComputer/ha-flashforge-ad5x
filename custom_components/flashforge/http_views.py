@@ -413,6 +413,8 @@ class FlashForgeDeviceApiView(HomeAssistantView):
                     await coord.power_manager.async_safe_turn_off(force=False)
             elif cmd == "schedule_cooldown_off":
                 await coord.power_manager.async_schedule_cooldown_power_off()
+            elif cmd == "force_power_off":
+                await coord.power_manager.async_safe_turn_off(force=True)
             elif cmd == "set_nozzle":
                 await coord.api.async_set_extruder_temp(int(float(body["temp"])))
             elif cmd == "set_bed":
@@ -1035,6 +1037,15 @@ def _render_device_html(initial_state_json: str, entry_id: str, token: str) -> s
     .chk-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 8px; margin: 10px 0; }}
     .chk-item {{ display: flex; align-items: center; gap: 8px; background: var(--surface); padding: 7px 10px; border-radius: 8px; font-size: 0.82rem; cursor: pointer; }}
     .xy {{ display: grid; grid-template-columns: repeat(3, 44px); gap: 5px; }}
+    .modal-backdrop {{
+      position: fixed; inset: 0; background: rgba(0, 0, 0, 0.62); z-index: 999;
+      display: none; align-items: center; justify-content: center; padding: 16px;
+    }}
+    .modal-backdrop.open {{ display: flex; }}
+    .modal-box {{
+      background: var(--card); border: 1px solid var(--border); border-radius: 16px;
+      padding: 18px; width: 100%; max-width: 420px; box-shadow: 0 20px 50px rgba(0,0,0,0.45);
+    }}
   </style>
 </head>
 <body>
@@ -1056,7 +1067,28 @@ def _render_device_html(initial_state_json: str, entry_id: str, token: str) -> s
     <div class="chk-grid" id="widgetCheckboxes"></div>
   </div>
 
-  <div class="grid" id="widgetGrid"></div>
+  <div class="grid" id="widgetGrid">
+    <div class="card" id="cameraWidgetCard" style="display:none;">
+      <h2><span>📷 Live View</span><span id="camRecBadge"></span></h2>
+      <div class="row" id="camPillsRow"></div>
+      <img id="liveCamImg" class="cam-img" alt="Camera" />
+    </div>
+    <div id="dynamicWidgets" style="display:contents;"></div>
+  </div>
+
+  <div class="modal-backdrop" id="powerOffModal">
+    <div class="modal-box">
+      <h2 style="margin:0 0 8px;font-size:1rem;">⚠️ Not Safe to Power Off Yet</h2>
+      <p id="powerOffReason" style="margin:0 0 14px;font-size:0.88rem;color:var(--muted);line-height:1.45;"></p>
+      <div class="row" style="margin-bottom:10px;">
+        <button type="button" class="primary" id="btnModalCoolOff" style="flex:1;">❄️ Turn Off When Safe</button>
+        <button type="button" id="btnModalCancel">Cancel</button>
+      </div>
+      <div style="text-align:right;">
+        <button type="button" class="danger" id="btnModalForceOff" style="font-size:0.76rem;padding:5px 9px;">⚠️ Force Off Now</button>
+      </div>
+    </div>
+  </div>
 
   <script>
     const ENTRY_ID = "{entry_id}";
@@ -1079,6 +1111,8 @@ def _render_device_html(initial_state_json: str, entry_id: str, token: str) -> s
 
     let state = {initial_state_json};
     let activeCam = (state.cameras && state.cameras[0] && state.cameras[0].id) || "external";
+    let camLoading = false;
+    let lastCamPillsSig = "";
 
     document.getElementById("openPickerLink").href = PICKER_URL;
     const savedTheme = localStorage.getItem("ff_device_theme") || "dark";
@@ -1098,6 +1132,62 @@ def _render_device_html(initial_state_json: str, entry_id: str, token: str) -> s
       const data = await res.json();
       if (data.state) {{ state = data.state; render(); }}
       else if (data.error) alert(data.error);
+    }}
+
+    function closePowerModal() {{
+      document.getElementById("powerOffModal").classList.remove("open");
+    }}
+    document.getElementById("btnModalCancel").onclick = closePowerModal;
+    document.getElementById("powerOffModal").onclick = (ev) => {{
+      if (ev.target.id === "powerOffModal") closePowerModal();
+    }};
+    document.getElementById("btnModalCoolOff").onclick = async () => {{
+      closePowerModal();
+      await sendCmd("schedule_cooldown_off");
+    }};
+    document.getElementById("btnModalForceOff").onclick = async () => {{
+      closePowerModal();
+      await sendCmd("force_power_off");
+    }};
+
+    window._toggleSmartPower = () => {{
+      if (!state.plug_on) {{
+        sendCmd("power", {{ on: true }});
+        return;
+      }}
+      const st = String(state.printer_status || "").toLowerCase();
+      const coolCutoff = Number(state.cooldown_temp || 50);
+      const noz = Number(state.nozzle_temp || 0);
+      let reason = "";
+      if (state.printer_online && ["printing", "paused", "pausing", "heating"].includes(st)) {{
+        reason = `A print is currently active (${{state.status_label}}). Cutting power now will abort the job and may cause nozzle heat creep.`;
+      }} else if (state.printer_online && noz >= coolCutoff) {{
+        reason = `The nozzle is still hot at ${{noz}}°C (safe cutoff: ${{coolCutoff}}°C). Cutting power before the hotend cools can cause heat creep and clogs.`;
+      }}
+      if (reason) {{
+        document.getElementById("powerOffReason").textContent = reason;
+        document.getElementById("powerOffModal").classList.add("open");
+      }} else {{
+        sendCmd("power", {{ on: false }});
+      }}
+    }};
+
+    function refreshCameraFrame(force = false) {{
+      const card = document.getElementById("cameraWidgetCard");
+      const img = document.getElementById("liveCamImg");
+      if (!card || !img || card.style.display === "none") return;
+      if (camLoading && !force) return;
+      camLoading = true;
+      const url = `${{CAM_URL}}?entry_id=${{encodeURIComponent(ENTRY_ID)}}&token=${{encodeURIComponent(TOKEN)}}&feed=${{encodeURIComponent(activeCam)}}&t=${{Date.now()}}`;
+      const pre = new Image();
+      pre.onload = () => {{
+        img.src = pre.src;
+        camLoading = false;
+      }};
+      pre.onerror = () => {{
+        camLoading = false;
+      }};
+      pre.src = url;
     }}
 
     document.getElementById("btnCustomize").onclick = () => {{
@@ -1120,24 +1210,41 @@ def _render_device_html(initial_state_json: str, entry_id: str, token: str) -> s
 
     function hasW(id) {{ return (state.widgets || []).includes(id); }}
 
+    function renderCameraCardInPlace() {{
+      const camCard = document.getElementById("cameraWidgetCard");
+      const showCam = hasW("camera") && state.cameras && state.cameras.length > 0;
+      if (!showCam) {{
+        camCard.style.display = "none";
+        return;
+      }}
+      if (!state.cameras.some(c => c.id === activeCam)) {{
+        activeCam = state.cameras[0].id;
+      }}
+      const wasHidden = camCard.style.display === "none";
+      camCard.style.display = "block";
+      document.getElementById("camRecBadge").textContent = state.is_recording ? "🔴 REC" : "";
+
+      const pillsSig = activeCam + "|" + state.cameras.map(c => c.id).join(",");
+      if (pillsSig !== lastCamPillsSig) {{
+        lastCamPillsSig = pillsSig;
+        document.getElementById("camPillsRow").innerHTML = state.cameras
+          .map(c => `<button type="button" class="${{c.id === activeCam ? "primary" : ""}}" onclick="window._setCam('${{c.id}}')">${{c.label}}</button>`)
+          .join("");
+      }}
+      if (wasHidden) {{
+        refreshCameraFrame(true);
+      }}
+    }}
+
     function render() {{
       document.getElementById("pName").textContent = state.printer_name || "FlashForge";
       document.getElementById("pBadge").textContent = state.status_label || "Offline";
       document.getElementById("pModel").textContent = state.model || "";
 
-      const grid = document.getElementById("widgetGrid");
-      const cards = [];
+      renderCameraCardInPlace();
 
-      if (hasW("camera") && state.cameras && state.cameras.length) {{
-        const pills = state.cameras.map(c => `<button type="button" class="${{c.id === activeCam ? "primary" : ""}}" onclick="window._setCam('${{c.id}}')">${{c.label}}</button>`).join("");
-        cards.push(`
-          <div class="card">
-            <h2><span>📷 Live View</span><span>${{state.is_recording ? "🔴 REC" : ""}}</span></h2>
-            <div class="row">${{pills}}</div>
-            <img id="liveCamImg" class="cam-img" src="${{CAM_URL}}?entry_id=${{encodeURIComponent(ENTRY_ID)}}&token=${{encodeURIComponent(TOKEN)}}&feed=${{encodeURIComponent(activeCam)}}&t=${{Date.now()}}" alt="Camera" />
-          </div>
-        `);
-      }}
+      const dyn = document.getElementById("dynamicWidgets");
+      const cards = [];
 
       if (hasW("progress")) {{
         cards.push(`
@@ -1163,12 +1270,11 @@ def _render_device_html(initial_state_json: str, entry_id: str, token: str) -> s
       if (hasW("power")) {{
         cards.push(`
           <div class="card">
-            <h2><span>🔌 Power & Lighting</span><span>${{state.waiting_for_cooldown ? "❄️ Cooling down..." : ""}}</span></h2>
+            <h2><span>🔌 Power & Lighting</span><span>${{state.waiting_for_cooldown ? "❄️ Cooling → Off..." : ""}}</span></h2>
             <div class="row">
               <button type="button" class="${{state.light_on ? "primary" : ""}}" onclick="window._cmd('light', {{on: ${{!state.light_on}}}})">💡 Light: ${{state.light_on ? "ON" : "OFF"}}</button>
               ${{state.has_smart_plug ? `
-                <button type="button" class="${{state.plug_on ? "ok" : "danger"}}" onclick="window._cmd('power', {{on: ${{!state.plug_on}}}})">🔌 Power: ${{state.plug_on ? "ON" : "OFF"}}</button>
-                <button type="button" onclick="window._cmd('schedule_cooldown_off')">❄️ Turn Off When Cooled</button>
+                <button type="button" class="${{state.plug_on ? "ok" : "danger"}}" onclick="window._toggleSmartPower()">🔌 Power: ${{state.plug_on ? "ON" : "OFF"}}</button>
               ` : ""}}
             </div>
           </div>
@@ -1281,11 +1387,15 @@ def _render_device_html(initial_state_json: str, entry_id: str, token: str) -> s
         `);
       }}
 
-      grid.innerHTML = cards.join("");
+      dyn.innerHTML = cards.join("");
     }}
 
     window._cmd = sendCmd;
-    window._setCam = (id) => {{ activeCam = id; render(); }};
+    window._setCam = (id) => {{
+      activeCam = id;
+      renderCameraCardInPlace();
+      refreshCameraFrame(true);
+    }};
     window._upload = async (printNow) => {{
       const f = document.getElementById("upFile").files[0];
       if (!f) return alert("Choose a file first.");
@@ -1300,10 +1410,11 @@ def _render_device_html(initial_state_json: str, entry_id: str, token: str) -> s
     }};
 
     render();
-    // Auto-refresh telemetry & camera frame every 3s (skipping DOM overwrite while typing)
+    refreshCameraFrame(true);
+    // Double-buffered flicker-free camera loop (offscreen Image preload swaps atomically)
+    setInterval(() => refreshCameraFrame(false), 1200);
+    // Telemetry refresh every 3s without ever touching the live camera <img> DOM element
     setInterval(async () => {{
-      const img = document.getElementById("liveCamImg");
-      if (img) img.src = `${{CAM_URL}}?entry_id=${{encodeURIComponent(ENTRY_ID)}}&token=${{encodeURIComponent(TOKEN)}}&feed=${{encodeURIComponent(activeCam)}}&t=${{Date.now()}}`;
       const activeTag = document.activeElement && document.activeElement.tagName;
       if (activeTag === "INPUT" || activeTag === "SELECT") return;
       try {{

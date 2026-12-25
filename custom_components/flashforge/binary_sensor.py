@@ -126,7 +126,7 @@ async def async_setup_entry(
     coordinator: FlashForgeCoordinator = hass.data[DOMAIN][entry.entry_id]
     entities: list[BinarySensorEntity] = [FlashForgeOnlineBinarySensor(coordinator)]
 
-    if coordinator.spoolman_enabled:
+    if coordinator.spoolman_enabled and coordinator.insufficient_filament_check_enabled:
         entities.append(FlashForgeInsufficientFilamentBinarySensor(coordinator))
     if coordinator.recorder_manager.enabled:
         entities.append(FlashForgeRecordingBinarySensor(coordinator))

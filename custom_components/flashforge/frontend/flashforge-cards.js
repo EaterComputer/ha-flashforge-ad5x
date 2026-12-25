@@ -1,5 +1,5 @@
 /**
- * FlashForge Printers — Bundled Custom Lovelace Cards & Visual Config Editors (v2.0.0)
+ * FlashForge Printers — Bundled Custom Lovelace Cards & Visual Config Editors (v2.1.0)
  * Automatically served and registered by `custom_components/flashforge`.
  *
  * Included Cards (6):
@@ -7,11 +7,11 @@
  *  2. custom:flashforge-card           (Complete All-in-One Card)
  *  3. custom:flashforge-camera-card    (Camera HD/SD Remote Auto-Switch, Recording, Obico & Timelapse)
  *  4. custom:flashforge-ifs-card       (IFS / Active Spoolman & 3D Print Log Station Card)
- *  5. custom:flashforge-controls-card  (Power, Cooldown Schedule, Filtration, Temps, Tuning & Jog)
- *  6. custom:flashforge-files-card     (Files, Multi-Color Tool Mapping, Upload & OTA Updates)
+ *  5. custom:flashforge-controls-card  (Smart Power, Filtration, Temps, Tuning & Jog)
+ *  6. custom:flashforge-files-card     (Files, Multi-Color Tool Mapping & Direct Upload)
  */
 
-const FF_CARD_VERSION = "2.0.0";
+const FF_CARD_VERSION = "2.1.0";
 const FF_API_BASE = "/api/flashforge";
 
 console.info(
@@ -170,6 +170,75 @@ function openMoreInfo(hostEl, entityId) {
       composed: true,
     })
   );
+}
+
+function getPowerOffSafetyReason(ctx) {
+  if (!ctx || !ctx.online) return null;
+  const st = String(ctx.rawStatus || "").toLowerCase();
+  if (["printing", "paused", "pausing", "heating"].includes(st)) {
+    return `A print is currently active (${ctx.statusLabel}). Cutting power now will abort the job and may cause nozzle heat creep.`;
+  }
+  const coolCutoff = Number(
+    (ctx.byKey.safe_power && ctx.byKey.safe_power.attributes && ctx.byKey.safe_power.attributes.cooldown_threshold_c) ??
+      ctx.statusAttrs.cooldown_temp ??
+      50
+  );
+  const extSt = ctx.byKey.extruder_temp;
+  const extTemp =
+    extSt && !["unknown", "unavailable"].includes(extSt.state)
+      ? Number(extSt.state)
+      : Number(ctx.statusAttrs.extruder_temp || 0);
+  if (!Number.isNaN(extTemp) && extTemp >= coolCutoff) {
+    return `The nozzle is still hot at ${extTemp}°C (safe cutoff: ${coolCutoff}°C). Turning off power before the hotend cools can cause heat creep and nozzle clogs.`;
+  }
+  return null;
+}
+
+function renderPowerOffSafetyModal(mountEl, hass, ctx, reason, onClose) {
+  if (!mountEl) return;
+  mountEl.innerHTML = `
+    <div class="modal-backdrop" id="ffPowerBackdrop">
+      <div class="modal-card" style="max-width:420px;">
+        <div class="hdr" style="margin-bottom:8px;">
+          <div class="hdr-title">⚠️ Not Safe to Power Off Yet</div>
+          <button type="button" class="icon-btn" id="ffPowerClose">✕</button>
+        </div>
+        <p style="margin:0 0 14px;font-size:0.88rem;line-height:1.45;color:var(--ff-muted, var(--m-muted));">
+          ${escHtml(reason)}
+        </p>
+        <div class="row" style="margin-bottom:10px;">
+          <button type="button" class="icon-btn primary" id="ffPowerCoolBtn" style="flex:1;justify-content:center;padding:10px;">
+            ❄️ Turn Off When Safe
+          </button>
+          <button type="button" class="icon-btn" id="ffPowerCancelBtn" style="padding:10px;">
+            Cancel
+          </button>
+        </div>
+        <div style="text-align:right;padding-top:6px;border-top:1px solid var(--ff-border, var(--m-divider));">
+          <button type="button" class="icon-btn danger" id="ffPowerForceBtn" style="font-size:0.75rem;padding:5px 9px;">
+            ⚠️ Force Off Now
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+  const close = () => {
+    mountEl.innerHTML = "";
+    if (onClose) onClose();
+  };
+  mountEl.querySelector("#ffPowerBackdrop").onclick = (ev) => {
+    if (ev.target.id === "ffPowerBackdrop") close();
+  };
+  mountEl.querySelector("#ffPowerClose").onclick = close;
+  mountEl.querySelector("#ffPowerCancelBtn").onclick = close;
+  mountEl.querySelector("#ffPowerCoolBtn").onclick = () => {
+    hass.callService("flashforge", "schedule_cooldown_power_off", { entry_id: ctx.entryId });
+    close();
+  };
+  mountEl.querySelector("#ffPowerForceBtn").onclick = () => {
+    hass.callService("flashforge", "force_power_off", { entry_id: ctx.entryId });
+    close();
+  };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -468,6 +537,25 @@ const MUSHROOM_STYLES = `
     font-size: 0.84rem; font-weight: 700; --mdc-icon-size: 16px;
   }
   .chip-dot { width: 12px; height: 12px; border-radius: 50%; border: 1px solid rgba(127,127,127,0.4); }
+  .modal-backdrop {
+    position: fixed; inset: 0; background: rgba(0, 0, 0, 0.58);
+    z-index: 9999; display: flex; align-items: center; justify-content: center; padding: 14px;
+  }
+  .modal-card {
+    background: var(--ha-dialog-surface-background, var(--card-background-color, #ffffff));
+    color: var(--m-text); border: 1px solid var(--m-divider); border-radius: 16px;
+    width: 100%; max-width: 420px; padding: 16px; box-shadow: 0 20px 50px rgba(0,0,0,0.45);
+  }
+  .hdr { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .hdr-title { font-size: 1rem; font-weight: 700; color: var(--m-text); }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .icon-btn {
+    border: 1px solid var(--m-divider); background: var(--m-btn-bg); color: var(--m-text);
+    border-radius: 10px; padding: 6px 10px; font-size: 0.84rem; font-weight: 600;
+    cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+  }
+  .icon-btn.primary { background: var(--primary-color, #2563eb); border-color: var(--primary-color, #2563eb); color: #fff; }
+  .icon-btn.danger { background: var(--m-stop-bg); border-color: var(--m-stop-fg); color: var(--m-stop-fg); }
 `;
 
 class FlashForgeMushroomCard extends HTMLElement {
@@ -606,6 +694,7 @@ class FlashForgeMushroomCard extends HTMLElement {
         </div>
         ${chips.length ? `<div class="divider"></div><div class="chips">${chips.join("")}</div>` : ""}
       </ha-card>
+      <div id="mModalMount"></div>
     `;
 
     const tile = this.shadowRoot.getElementById("tileRoot");
@@ -625,7 +714,22 @@ class FlashForgeMushroomCard extends HTMLElement {
         ev.stopPropagation();
         const act = btn.dataset.mact;
         if (act === "toggle_power" && ctx.byKey.safe_power) {
-          this._hass.callService("switch", "toggle", { entity_id: ctx.byKey.safe_power.entity_id });
+          const powerOn = ctx.byKey.safe_power.state === "on";
+          if (!powerOn) {
+            this._hass.callService("switch", "turn_on", { entity_id: ctx.byKey.safe_power.entity_id });
+          } else {
+            const reason = getPowerOffSafetyReason(ctx);
+            if (reason) {
+              renderPowerOffSafetyModal(
+                this.shadowRoot.getElementById("mModalMount"),
+                this._hass,
+                ctx,
+                reason
+              );
+            } else {
+              this._hass.callService("switch", "turn_off", { entity_id: ctx.byKey.safe_power.entity_id });
+            }
+          }
         } else if (ctx.byKey[act]) {
           this._hass.callService("button", "press", { entity_id: ctx.byKey[act].entity_id });
         }
@@ -878,6 +982,7 @@ class FlashForgeCardBase extends HTMLElement {
     const lightOn = lightSt && lightSt.state === "on";
     const powerOn = powerSt && powerSt.state === "on";
     const recOn = Boolean(ctx.statusAttrs.is_recording);
+    const waitingCool = Boolean(ctx.statusAttrs.waiting_for_cooldown);
 
     return `
       <div class="hdr">
@@ -885,6 +990,7 @@ class FlashForgeCardBase extends HTMLElement {
           <div class="hdr-title">${escHtml(title)}</div>
           <span class="badge" style="background:${badgeBg}">${escHtml(ctx.statusLabel)}</span>
           ${recOn ? `<span class="badge" style="background:#dc2626;">🔴 REC</span>` : ""}
+          ${waitingCool ? `<span class="badge" style="background:#0284c7;">❄️ Cooling → Off</span>` : ""}
         </div>
         ${
           showPowerAndLight
@@ -896,7 +1002,7 @@ class FlashForgeCardBase extends HTMLElement {
                 }
                 ${
                   powerSt
-                    ? `<button type="button" class="icon-btn ${powerOn ? "ok" : "danger"}" data-act="toggle-switch" data-key="safe_power" title="Safe Smart Plug Power">🔌 ${powerOn ? "On" : "Off"}</button>`
+                    ? `<button type="button" class="icon-btn ${powerOn ? "ok" : "danger"}" data-act="smart-power" title="Safe Smart Plug Power">🔌 ${powerOn ? "On" : "Off"}</button>`
                     : ""
                 }
               </div>`
@@ -1037,32 +1143,33 @@ class FlashForgeCardBase extends HTMLElement {
       if (channels.length) {
         out += `
           <div class="section">
-            <div class="sec-title"><span>🎬 Timelapse Studio</span></div>
+            <div class="sec-title">
+              <span>🎬 Timelapse Studio</span>
+              <button type="button" class="icon-btn" style="padding:4px 9px;font-size:0.75rem;" data-act="open-media">🎬 Watch Timelapses ↗</button>
+            </div>
             ${channels
               .map((ch) => {
                 const sum = ctx.byKey[`timelapse_summary_${ch}`];
                 const sel = ctx.byKey[`timelapse_mode_${ch}`];
-                const opts = (sel && sel.attributes.options) || ["Disabled", "By Layer", "Every 15s", "Every 30s", "Every 60s"];
+                const opts = (sel && sel.attributes.options) || ["By Layer", "Every 15s", "Every 30s", "Every 60s", "Disabled"];
                 const label = channels.length > 1 ? `${ch.toUpperCase()}: ` : "";
                 return `
-                  <div class="row" style="margin-bottom:6px;">
+                  <div class="row" style="margin-bottom:4px;">
                     <span style="font-size:0.82rem;font-weight:600;">${escHtml(label)}${escHtml(sum ? sum.state : "0 frames")}</span>
-                    <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;">
-                      ${
-                        sel
-                          ? `<select data-act="set-select" data-key="timelapse_mode_${ch}">
-                              ${opts.map((o) => `<option value="${escHtml(o)}" ${sel.state === o ? "selected" : ""}>${escHtml(o)}</option>`).join("")}
-                            </select>`
-                          : ""
-                      }
-                      <button type="button" class="icon-btn" data-act="press-btn" data-key="timelapse_snapshot_${ch}" title="Capture Snapshot">📸</button>
-                      <button type="button" class="icon-btn primary" data-act="press-btn" data-key="timelapse_compile_${ch}" title="Compile MP4">🎞️ MP4</button>
-                      <button type="button" class="icon-btn danger" data-act="press-btn" data-key="timelapse_clear_${ch}" title="Clear Frames">🗑️</button>
-                    </div>
+                    ${
+                      sel
+                        ? `<select data-act="set-select" data-key="timelapse_mode_${ch}">
+                            ${opts.map((o) => `<option value="${escHtml(o)}" ${sel.state === o ? "selected" : ""}>${escHtml(o)}</option>`).join("")}
+                          </select>`
+                        : ""
+                    }
                   </div>
                 `;
               })
               .join("")}
+            <div style="font-size:0.72rem;color:var(--ff-muted);margin-top:4px;">
+              Auto-converts to MP4 when a print finishes or is canceled.
+            </div>
           </div>
         `;
       }
@@ -1070,7 +1177,7 @@ class FlashForgeCardBase extends HTMLElement {
     return out;
   }
 
-  _htmlIfsSection(ctx, { showStatus = true, showLoadUnload = true, showWeights = true, showPurge = false, showPalette = false } = {}) {
+  _htmlIfsSection(ctx, { showStatus = true, showLoadUnload = true, showWeights = true } = {}) {
     if (!ctx.hasIfs && !ctx.mod.spoolman) return "";
     const ifsAction = ctx.statusAttrs.ifs_action || "Idle";
     const ifsStep = ctx.statusAttrs.ifs_step || "Idle";
@@ -1114,10 +1221,6 @@ class FlashForgeCardBase extends HTMLElement {
       })
       .join("");
 
-    const purgeNum = ctx.byKey.purge_mm_per_swap;
-    const snapSw = ctx.byKey.snap_printer_colors;
-    const autoPauseFil = ctx.byKey.filament_auto_pause;
-
     return `
       <div class="section">
         <div class="sec-title">
@@ -1128,20 +1231,12 @@ class FlashForgeCardBase extends HTMLElement {
         ${
           spoolmanOn
             ? `<div class="row" style="margin-top:10px;font-size:0.78rem;color:var(--ff-muted);">
-                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-                  ${
-                    ctx.statusAttrs.spoolman_create_url
-                      ? `<a href="${escHtml(ctx.statusAttrs.spoolman_create_url)}" target="_blank" rel="noopener" style="color:var(--ff-accent);text-decoration:none;font-weight:600;">➕ Open ${escHtml(providerLabel)} ↗</a>`
-                      : ""
-                  }
-                  <button type="button" class="icon-btn" style="padding:4px 8px;font-size:0.74rem;" data-act="press-btn" data-key="refresh_spoolman">🔄 Sync</button>
-                  <button type="button" class="icon-btn" style="padding:4px 8px;font-size:0.74rem;" data-act="press-btn" data-key="check_filament" title="Check if loaded + backup spools can finish job">⚖️ Check Fit</button>
-                </div>
-                <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-                  ${showPurge && purgeNum ? `<span>Purge: <input type="number" min="0" max="1500" step="10" style="width:58px;" value="${escHtml(purgeNum.state)}" data-act="set-num" data-key="purge_mm_per_swap" />mm</span>` : ""}
-                  ${showPalette && snapSw ? `<button type="button" class="icon-btn ${snapSw.state === "on" ? "on" : ""}" style="padding:4px 8px;font-size:0.74rem;" data-act="toggle-switch" data-key="snap_printer_colors">🎨 24-Color</button>` : ""}
-                  ${autoPauseFil ? `<button type="button" class="icon-btn ${autoPauseFil.state === "on" ? "on" : ""}" style="padding:4px 8px;font-size:0.74rem;" data-act="toggle-switch" data-key="filament_auto_pause" title="Auto-Pause when filament is insufficient">⏸️ Low-Fil Pause</button>` : ""}
-                </div>
+                ${
+                  ctx.statusAttrs.spoolman_create_url
+                    ? `<a href="${escHtml(ctx.statusAttrs.spoolman_create_url)}" target="_blank" rel="noopener" style="color:var(--ff-accent);text-decoration:none;font-weight:600;">➕ Open ${escHtml(providerLabel)} ↗</a>`
+                    : `<span></span>`
+                }
+                <button type="button" class="icon-btn" style="padding:4px 8px;font-size:0.74rem;" data-act="press-btn" data-key="refresh_spoolman">🔄 Sync</button>
               </div>`
             : ""
         }
@@ -1149,16 +1244,12 @@ class FlashForgeCardBase extends HTMLElement {
     `;
   }
 
-  _htmlTemperaturesAndTuning(ctx, { showTemps = true, showTuning = true, showPower = true } = {}) {
+  _htmlTemperaturesAndTuning(ctx, { showTemps = true, showTuning = true } = {}) {
     const extTarget = ctx.byKey.target_extruder_temp;
     const bedTarget = ctx.byKey.target_bed_temp;
     const speedNum = ctx.byKey.print_speed_pct;
     const fanNum = ctx.byKey.cooling_fan_pct;
     const zNum = ctx.byKey.z_offset;
-    const autoOff = ctx.byKey.auto_power_off;
-    const schedBtn = ctx.byKey.schedule_cooldown_power_off;
-    const coolNum = ctx.byKey.cooldown_temp;
-    const waitingCool = Boolean(ctx.statusAttrs.waiting_for_cooldown);
     const filtInt = ctx.byKey.filtration_internal;
     const filtExt = ctx.byKey.filtration_external;
 
@@ -1166,7 +1257,7 @@ class FlashForgeCardBase extends HTMLElement {
       ${
         showTemps
           ? `<div class="section">
-              <div class="sec-title"><span>🌡️ Temperature & Power Controls</span></div>
+              <div class="sec-title"><span>🌡️ Temperature Controls</span></div>
               <div class="row">
                 <span style="font-size:0.84rem;">🔥 Nozzle Target (°C)</span>
                 <div style="display:flex;gap:5px;align-items:center;">
@@ -1190,31 +1281,6 @@ class FlashForgeCardBase extends HTMLElement {
                   ? `<div class="row" style="padding-top:8px;border-top:1px solid var(--ff-border);">
                       ${filtInt ? `<button type="button" class="icon-btn ${filtInt.state === "on" ? "on" : ""}" data-act="toggle-switch" data-key="filtration_internal" ${!ctx.online ? "disabled" : ""}>🌬️ Internal Filter</button>` : ""}
                       ${filtExt ? `<button type="button" class="icon-btn ${filtExt.state === "on" ? "on" : ""}" data-act="toggle-switch" data-key="filtration_external" ${!ctx.online ? "disabled" : ""}>💨 External Exhaust</button>` : ""}
-                    </div>`
-                  : ""
-              }
-              ${
-                showPower && (autoOff || schedBtn)
-                  ? `<div class="row" style="padding-top:8px;border-top:1px solid var(--ff-border);">
-                      ${
-                        schedBtn
-                          ? `<button type="button" class="icon-btn ${waitingCool ? "warn" : ""}" data-act="press-btn" data-key="schedule_cooldown_power_off">
-                              ❄️ ${waitingCool ? "Cooling Down → Powering Off..." : "Turn Off When Cooled"}
-                            </button>`
-                          : ""
-                      }
-                      ${
-                        autoOff
-                          ? `<button type="button" class="icon-btn ${autoOff.state === "on" ? "on" : ""}" data-act="toggle-switch" data-key="auto_power_off">
-                              ⏲️ Auto-Off: ${autoOff.state === "on" ? "Armed" : "Off"}
-                            </button>`
-                          : ""
-                      }
-                      ${
-                        coolNum
-                          ? `<span style="font-size:0.78rem;color:var(--ff-muted);">&lt; <input type="number" min="30" max="80" style="width:52px;" value="${escHtml(coolNum.state)}" data-act="set-num" data-key="cooldown_temp" />°C</span>`
-                          : ""
-                      }
                     </div>`
                   : ""
               }
@@ -1311,7 +1377,7 @@ class FlashForgeCardBase extends HTMLElement {
     `;
   }
 
-  _htmlFilesAndUpdates(ctx, { showToolMapping = true, showPrintOptions = true, showUpload = true, showFirmware = true, showThumbnail = false } = {}) {
+  _htmlFilesAndUpdates(ctx, { showToolMapping = true, showPrintOptions = true, showUpload = true, showThumbnail = false } = {}) {
     const fileSel = ctx.byKey.selected_gcode_file;
     const selectedFile = (fileSel && fileSel.state) || ctx.statusAttrs.selected_file || "";
     const details = ctx.statusAttrs.gcode_details || [];
@@ -1321,7 +1387,6 @@ class FlashForgeCardBase extends HTMLElement {
     const lvlSw = ctx.byKey.print_leveling;
     const flowSw = ctx.byKey.print_flow;
     const inspSw = ctx.byKey.print_inspection;
-    const fwSt = ctx.byKey.firmware_status;
     const thumbSt = ctx.byKey.thumbnail;
 
     return `
@@ -1394,29 +1459,6 @@ class FlashForgeCardBase extends HTMLElement {
             </div>`
           : ""
       }
-      ${
-        showFirmware && ctx.mod.firmware_check && fwSt
-          ? `<div class="section">
-              <div class="sec-title">
-                <span>⬆️ OTA Firmware Updates</span>
-                <span>v${escHtml(fwSt.attributes.installed_version || "?")}</span>
-              </div>
-              <div class="row">
-                <span style="font-size:0.84rem;font-weight:600;">${escHtml(fwSt.state)}</span>
-                <button type="button" class="icon-btn" data-act="press-btn" data-key="check_firmware">🔄 Check</button>
-              </div>
-              ${Object.values(fwSt.attributes.packages || {})
-                .map(
-                  (pkg) => `
-                  <div class="row" style="margin-top:6px;font-size:0.8rem;">
-                    <span>📦 ${escHtml(pkg.name)} v${escHtml(pkg.version)}</span>
-                    ${pkg.url ? `<button type="button" class="icon-btn primary" data-act="download-fw" data-url="${escHtml(pkg.url)}" data-fn="${escHtml(pkg.filename || "")}">⬇️ Download</button>` : ""}
-                  </div>`
-                )
-                .join("")}
-            </div>`
-          : ""
-      }
     `;
   }
 
@@ -1450,6 +1492,29 @@ class FlashForgeCardBase extends HTMLElement {
         el.onclick = () => this._pressButton(ctx, el.dataset.key);
       } else if (act === "toggle-switch") {
         el.onclick = () => this._toggleSwitch(ctx, el.dataset.key);
+      } else if (act === "smart-power") {
+        el.onclick = () => {
+          const powerSt = ctx.byKey.safe_power;
+          if (!powerSt) return;
+          const powerOn = powerSt.state === "on";
+          if (!powerOn) {
+            this._hass.callService("switch", "turn_on", { entity_id: powerSt.entity_id });
+            return;
+          }
+          const reason = getPowerOffSafetyReason(ctx);
+          if (reason) {
+            renderPowerOffSafetyModal(
+              this.shadowRoot.getElementById("modalMount"),
+              this._hass,
+              ctx,
+              reason
+            );
+          } else {
+            this._hass.callService("switch", "turn_off", { entity_id: powerSt.entity_id });
+          }
+        };
+      } else if (act === "open-media") {
+        el.onclick = () => navigateToPath("/media-browser");
       } else if (act === "toggle-ext-switch") {
         el.onclick = () => {
           if (el.dataset.entity) this._hass.callService("switch", "toggle", { entity_id: el.dataset.entity });
@@ -1511,14 +1576,6 @@ class FlashForgeCardBase extends HTMLElement {
             this._uploadStatus = `❌ Upload error: ${err}`;
           }
           this._forceRender();
-        };
-      } else if (act === "download-fw") {
-        el.onclick = () => {
-          this._hass.callService("flashforge", "download_firmware", {
-            entry_id: ctx.entryId,
-            url: el.dataset.url,
-            filename: el.dataset.fn || undefined,
-          });
         };
       } else if (act === "open-picker") {
         el.onclick = () => this._openSpoolPickerModal(ctx, Number(el.dataset.slot || 1));
@@ -1873,7 +1930,6 @@ const COMPLETE_DEFAULTS = {
   show_jog: true,
   show_files: true,
   show_gcode_console: true,
-  show_firmware: true,
   show_lifetime_stats: true,
 };
 
@@ -1917,10 +1973,10 @@ class FlashForgeCompleteCard extends FlashForgeCardBase {
       ${tabsHtml}
       ${showOv && c.show_obico ? this._htmlObicoBar(ctx) : ""}
       ${showOv ? this._htmlRecordingAndTimelapseBar(ctx, { showTimelapse: c.show_timelapse, showRecording: c.show_recording }) : ""}
-      ${showOv && c.show_ifs ? this._htmlIfsSection(ctx, { showPurge: true, showPalette: true }) : ""}
-      ${showCt ? this._htmlTemperaturesAndTuning(ctx, { showTemps: c.show_temperatures, showTuning: c.show_tuning, showPower: c.show_header_power }) : ""}
+      ${showOv && c.show_ifs ? this._htmlIfsSection(ctx) : ""}
+      ${showCt ? this._htmlTemperaturesAndTuning(ctx, { showTemps: c.show_temperatures, showTuning: c.show_tuning }) : ""}
       ${showCt ? this._htmlJogAndCalibration(ctx, { showJog: c.show_jog, showCalibration: c.show_jog, showConsole: c.show_gcode_console }) : ""}
-      ${showFl ? this._htmlFilesAndUpdates(ctx, { showToolMapping: c.show_files, showPrintOptions: c.show_files, showUpload: c.show_files, showFirmware: c.show_firmware }) : ""}
+      ${showFl ? this._htmlFilesAndUpdates(ctx, { showToolMapping: c.show_files, showPrintOptions: c.show_files, showUpload: c.show_files }) : ""}
       ${showFl && c.show_lifetime_stats ? this._htmlLifetimeStats(ctx) : ""}
     `;
     this._bindActions(topMount, ctx);
@@ -1987,8 +2043,6 @@ const IFS_CARD_DEFAULTS = {
   show_ifs_status: true,
   show_load_unload_buttons: true,
   show_spoolman_weights: true,
-  show_purge_setting: true,
-  show_palette_toggle: true,
 };
 
 class FlashForgeIfsCard extends FlashForgeCardBase {
@@ -2012,8 +2066,6 @@ class FlashForgeIfsCard extends FlashForgeCardBase {
       showStatus: c.show_ifs_status,
       showLoadUnload: c.show_load_unload_buttons,
       showWeights: c.show_spoolman_weights,
-      showPurge: c.show_purge_setting,
-      showPalette: c.show_palette_toggle,
     });
     this._bindActions(topMount, ctx);
     this._bindActions(bodyMount, ctx);
@@ -2056,7 +2108,7 @@ class FlashForgeControlsCard extends FlashForgeCardBase {
       this._htmlHeader(ctx, c.title || `${ctx.printerName} — Controls`, c.show_power_and_light) +
       (c.show_job_buttons ? this._htmlProgress(ctx) : "");
     bodyMount.innerHTML =
-      this._htmlTemperaturesAndTuning(ctx, { showTemps: c.show_temperatures, showTuning: c.show_tuning, showPower: c.show_power_and_light }) +
+      this._htmlTemperaturesAndTuning(ctx, { showTemps: c.show_temperatures, showTuning: c.show_tuning }) +
       this._htmlJogAndCalibration(ctx, { showJog: c.show_jog, showCalibration: c.show_calibration, showConsole: c.show_gcode_console });
     this._bindActions(topMount, ctx);
     this._bindActions(bodyMount, ctx);
@@ -2064,7 +2116,7 @@ class FlashForgeControlsCard extends FlashForgeCardBase {
 }
 
 /* -------------------------------------------------------------------------- */
-/* 6. Files & Firmware Updates Card (`flashforge-files-card`)                 */
+/* 6. Files & Upload Card (`flashforge-files-card`)                           */
 /* -------------------------------------------------------------------------- */
 
 const FILES_CARD_DEFAULTS = {
@@ -2074,7 +2126,6 @@ const FILES_CARD_DEFAULTS = {
   show_tool_mapping: true,
   show_print_options: true,
   show_browser_upload: true,
-  show_firmware: true,
 };
 
 class FlashForgeFilesCard extends FlashForgeCardBase {
@@ -2099,7 +2150,6 @@ class FlashForgeFilesCard extends FlashForgeCardBase {
       showToolMapping: c.show_tool_mapping,
       showPrintOptions: c.show_print_options,
       showUpload: c.show_browser_upload,
-      showFirmware: c.show_firmware,
     });
     this._bindActions(topMount, ctx);
     this._bindActions(bodyMount, ctx);
@@ -2263,12 +2313,11 @@ defineOnce(
     { key: "show_obico", label: "Show Obico ML Controls (if enabled)" },
     { key: "show_timelapse", label: "Show Timelapse Controls (if enabled)" },
     { key: "show_ifs", label: "Show Filament / IFS & Spoolman Station" },
-    { key: "show_temperatures", label: "Show Nozzle/Bed Temps, Filtration & Cooldown Off" },
+    { key: "show_temperatures", label: "Show Nozzle/Bed Temps & Filtration" },
     { key: "show_tuning", label: "Show Speed, Fan & Z-Offset Sliders" },
     { key: "show_jog", label: "Show XYZ Jog Pad & Calibration" },
     { key: "show_files", label: "Show Print Files, Multi-Color Mapping & Upload" },
     { key: "show_gcode_console", label: "Show Raw G-Code Console (if supported)" },
-    { key: "show_firmware", label: "Show OTA Firmware Checker (if enabled)" },
     { key: "show_lifetime_stats", label: "Show Lifetime Stats & OrcaSlicer Device Link" },
   ])
 );
@@ -2313,8 +2362,6 @@ defineOnce(
     { key: "show_ifs_status", label: "Show IFS State & Step Header" },
     { key: "show_load_unload_buttons", label: "Show Load / Unload Buttons (IFS models)" },
     { key: "show_spoolman_weights", label: "Show Remaining Spool Grams" },
-    { key: "show_purge_setting", label: "Show Purge Waste (mm) Input" },
-    { key: "show_palette_toggle", label: "Show 24-Color Palette Snap Toggle" },
   ])
 );
 
@@ -2322,7 +2369,7 @@ defineOnce("flashforge-controls-card", FlashForgeControlsCard);
 defineOnce(
   "flashforge-controls-card-editor",
   createVisualEditorClass(CONTROLS_CARD_DEFAULTS, [
-    { key: "show_power_and_light", label: "Show Safe Power, Turn-Off-When-Cooled & Light" },
+    { key: "show_power_and_light", label: "Show Smart Safe Power & Chamber Light" },
     { key: "show_job_buttons", label: "Show Progress, Time Remaining & Job Controls" },
     { key: "show_temperatures", label: "Show Nozzle, Bed & Filtration Controls" },
     { key: "show_tuning", label: "Show Speed, Fan & Z-Offset Sliders" },
@@ -2340,7 +2387,6 @@ defineOnce(
     { key: "show_tool_mapping", label: "Show Multi-Color Tool → IFS Slot Mapper" },
     { key: "show_print_options", label: "Show Leveling / Flow / 1st Layer Toggles" },
     { key: "show_browser_upload", label: "Show Direct Browser File Upload" },
-    { key: "show_firmware", label: "Show OTA Firmware Update Checker" },
   ])
 );
 
@@ -2373,13 +2419,13 @@ const CARD_CATALOG = [
   {
     type: "flashforge-controls-card",
     name: "FlashForge — Controls, Temps & Jog",
-    description: "Safe smart-plug power, schedule power-off when cooled, filtration, temperatures, tuning, XYZ jog, and G-code console.",
+    description: "Smart safe power pop-up, filtration, temperatures, tuning, XYZ jog, and G-code console.",
     preview: true,
   },
   {
     type: "flashforge-files-card",
-    name: "FlashForge — Files & Firmware Updates",
-    description: "Stored G-code/3MF launcher, multi-color tool mapping, direct browser upload, and OTA firmware updates.",
+    name: "FlashForge — Files & Upload",
+    description: "Stored G-code/3MF launcher, multi-color tool mapping, and direct browser upload.",
     preview: true,
   },
 ];

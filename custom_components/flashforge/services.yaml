@@ -230,40 +230,18 @@ rename_printer:
       selector:
         text:
 
-check_firmware:
-  name: Check Firmware Updates
-  description: Query FlashForge OTA servers for updates matching your printer model.
-  fields:
-    entry_id:
-      name: Printer Config Entry ID
-      selector:
-        text:
-    current_software:
-      name: Software Version Override
-      selector:
-        text:
-
-download_firmware:
-  name: Download Firmware Update Package
-  description: Download a firmware archive into /config/www/ff_updates/.
-  fields:
-    entry_id:
-      name: Printer Config Entry ID
-      selector:
-        text:
-    url:
-      name: Download URL
-      required: true
-      selector:
-        text:
-    filename:
-      name: Save Filename
-      selector:
-        text:
-
 schedule_cooldown_power_off:
   name: Schedule Power-Off When Cooled
   description: Immediately schedule smart plug shutoff once the nozzle drops below cooldown temp (or after active print finishes + cools).
+  fields:
+    entry_id:
+      name: Printer Config Entry ID
+      selector:
+        text:
+
+force_power_off:
+  name: Force Immediate Power-Off
+  description: Immediately cut power to the printer smart plug, bypassing active print and hot nozzle safety interlocks.
   fields:
     entry_id:
       name: Printer Config Entry ID

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import TYPE_CHECKING, Callable
 
 from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
@@ -13,14 +14,18 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 
 from .const import (
+    CONF_AUTO_POWER_OFF_AFTER_PRINT,
     CONF_COOLDOWN_TEMP,
     CONF_EXTERNAL_CAMERA_ENTITY,
     CONF_EXTERNAL_CAMERA_REMOTE_ENTITY,
+    CONF_IDLE_POWER_OFF_ENABLED,
+    CONF_IDLE_POWER_OFF_MINUTES,
     CONF_NOTIFY_AUTO_POWER_OFF,
     CONF_RELOAD_CAMERA_DELAY_SEC,
     CONF_RELOAD_CAMERA_ON_POWER,
     CONF_SMART_PLUG_ENTITY,
     DEFAULT_COOLDOWN_TEMP,
+    DEFAULT_IDLE_POWER_OFF_MINUTES,
     DEFAULT_RELOAD_CAMERA_DELAY_SEC,
 )
 
@@ -41,6 +46,8 @@ class SmartPlugPowerManager:
         self._unsub_cam_reload: Callable[[], None] | None = None
         self._cooldown_task: asyncio.Task[None] | None = None
         self.waiting_for_cooldown: bool = False
+        self._idle_since_monotonic: float | None = None
+        self._idle_poweroff_triggered: bool = False
 
     @property
     def smart_plug_entity(self) -> str | None:
@@ -60,7 +67,24 @@ class SmartPlugPowerManager:
 
     @property
     def auto_power_off_enabled(self) -> bool:
-        return bool(self.coordinator.persistent_state.get("auto_power_off", False))
+        if "auto_power_off" in self.coordinator.persistent_state:
+            return bool(self.coordinator.persistent_state["auto_power_off"])
+        return bool(self.coordinator.get_conf(CONF_AUTO_POWER_OFF_AFTER_PRINT, False))
+
+    @property
+    def idle_power_off_enabled(self) -> bool:
+        return bool(self.coordinator.get_conf(CONF_IDLE_POWER_OFF_ENABLED, False))
+
+    @property
+    def idle_power_off_minutes(self) -> int:
+        return max(
+            1,
+            int(
+                self.coordinator.get_conf(
+                    CONF_IDLE_POWER_OFF_MINUTES, DEFAULT_IDLE_POWER_OFF_MINUTES
+                )
+            ),
+        )
 
     @property
     def reload_camera_on_power(self) -> bool:
@@ -279,9 +303,53 @@ class SmartPlugPowerManager:
         )
 
     def on_print_started(self) -> None:
+        self._idle_since_monotonic = None
+        self._idle_poweroff_triggered = False
         if self.waiting_for_cooldown:
             self._cancel_cooldown_task()
             self.coordinator.async_update_listeners()
+
+    def on_telemetry_update(self, status: str) -> None:
+        """Track continuous idle duration and safely power off when idle timeout + cooldown are met."""
+        if not self.has_smart_plug or not self.idle_power_off_enabled:
+            self._idle_since_monotonic = None
+            return
+
+        if status not in ("ready", "completed", "cancel", "cancelled"):
+            self._idle_since_monotonic = None
+            self._idle_poweroff_triggered = False
+            return
+
+        if self.waiting_for_cooldown or self._idle_poweroff_triggered:
+            return
+
+        now = time.monotonic()
+        if self._idle_since_monotonic is None:
+            self._idle_since_monotonic = now
+            return
+
+        idle_sec = self.idle_power_off_minutes * 60.0
+        if (now - self._idle_since_monotonic) >= idle_sec:
+            if self.coordinator.extruder_temp < self.cooldown_temp:
+                self._idle_poweroff_triggered = True
+                self.hass.async_create_task(self._async_execute_idle_power_off())
+
+    async def _async_execute_idle_power_off(self) -> None:
+        try:
+            temp = self.coordinator.extruder_temp
+            await self.async_safe_turn_off(force=False)
+            await self.coordinator.async_notify_event(
+                CONF_NOTIFY_AUTO_POWER_OFF,
+                title=f"🔌 {self.coordinator.printer_name} Idle Auto Power-Off",
+                message=(
+                    f"Printer was idle for {self.idle_power_off_minutes} min "
+                    f"(nozzle {temp:.1f}°C < {self.cooldown_temp:.0f}°C) and has been powered off."
+                ),
+                tag=f"flashforge_power_off_{self.coordinator.entry.entry_id}",
+            )
+        except Exception as err:  # noqa: BLE001
+            self._idle_poweroff_triggered = False
+            _LOGGER.warning("Idle auto power-off skipped/failed: %s", err)
 
     async def _async_cooldown_and_shutdown(self, one_shot: bool = False) -> None:
         """Wait for extruder temperature < cooldown_temp for 60s (or 15s for already-cool one-shot), then power off."""
