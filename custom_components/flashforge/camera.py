@@ -1,4 +1,4 @@
-"""Camera platform for FlashForge AD5X Native MJPEG/RTSP and custom External stream URLs."""
+"""Camera platform for FlashForge Native MJPEG/RTSP and custom External stream URLs."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ from .const import (
     CONF_EXTERNAL_STREAM_URL,
     DOMAIN,
 )
-from .coordinator import FlashForgeAD5XCoordinator
+from .coordinator import FlashForgeCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -44,13 +44,10 @@ def _is_rtsp_or_hls(url: str) -> bool:
 async def _extract_jpeg_from_mjpeg(
     session: aiohttp.ClientSession, url: str, timeout: float = 5.0
 ) -> bytes | None:
-    """Fetch a still JPEG frame from an MJPEG stream (trying `?action=snapshot` first)."""
     if "action=stream" in url:
         snap_url = url.replace("action=stream", "action=snapshot")
         try:
-            async with session.get(
-                snap_url, timeout=aiohttp.ClientTimeout(total=timeout)
-            ) as resp:
+            async with session.get(snap_url, timeout=aiohttp.ClientTimeout(total=timeout)) as resp:
                 if resp.status == 200:
                     body = await resp.read()
                     if body.startswith(b"\xff\xd8"):
@@ -59,9 +56,7 @@ async def _extract_jpeg_from_mjpeg(
             pass
 
     try:
-        async with session.get(
-            url, timeout=aiohttp.ClientTimeout(total=timeout)
-        ) as resp:
+        async with session.get(url, timeout=aiohttp.ClientTimeout(total=timeout)) as resp:
             if resp.status != 200:
                 return None
             ctype = (resp.headers.get("Content-Type") or "").lower()
@@ -84,28 +79,15 @@ async def _extract_jpeg_from_mjpeg(
 
 
 async def _extract_jpeg_via_ffmpeg(url: str, timeout: float = 8.0) -> bytes | None:
-    """Grab a single JPEG frame from an RTSP/HLS stream using ffmpeg stdout pipe."""
     if not shutil.which("ffmpeg"):
         return None
     cmd = [
-        "ffmpeg",
-        "-loglevel",
-        "error",
-        "-i",
-        url,
-        "-frames:v",
-        "1",
-        "-f",
-        "image2",
-        "-vcodec",
-        "mjpeg",
-        "pipe:1",
+        "ffmpeg", "-loglevel", "error", "-i", url,
+        "-frames:v", "1", "-f", "image2", "-vcodec", "mjpeg", "pipe:1",
     ]
     try:
         proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
+            *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL
         )
         stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
         if proc.returncode == 0 and stdout.startswith(b"\xff\xd8"):
@@ -115,17 +97,15 @@ async def _extract_jpeg_via_ffmpeg(url: str, timeout: float = 8.0) -> bytes | No
     return None
 
 
-class AD5XStreamCamera(CoordinatorEntity[FlashForgeAD5XCoordinator], Camera):
-    """Hybrid MJPEG / RTSP camera entity for FlashForge AD5X Native or External URL feeds."""
-
+class FlashForgeStreamCamera(CoordinatorEntity[FlashForgeCoordinator], Camera):
     _attr_has_entity_name = True
 
     def __init__(
         self,
-        coordinator: FlashForgeAD5XCoordinator,
+        coordinator: FlashForgeCoordinator,
         key: str,
         name: str,
-        url_getter: Callable[[FlashForgeAD5XCoordinator], str | None],
+        url_getter: Callable[[FlashForgeCoordinator], str | None],
         require_printer_online: bool = False,
     ) -> None:
         CoordinatorEntity.__init__(self, coordinator)
@@ -157,9 +137,7 @@ class AD5XStreamCamera(CoordinatorEntity[FlashForgeAD5XCoordinator], Camera):
 
     async def stream_source(self) -> str | None:
         url = self._stream_url
-        if url and _is_rtsp_or_hls(url):
-            return url
-        return None
+        return url if (url and _is_rtsp_or_hls(url)) else None
 
     async def async_camera_image(
         self, width: int | None = None, height: int | None = None
@@ -168,12 +146,10 @@ class AD5XStreamCamera(CoordinatorEntity[FlashForgeAD5XCoordinator], Camera):
         if not url or (self._require_online and not self.coordinator.printer_online):
             return self._last_frame
 
-        frame: bytes | None
         if _is_rtsp_or_hls(url):
             frame = await _extract_jpeg_via_ffmpeg(url)
         else:
-            session = async_get_clientsession(self.hass)
-            frame = await _extract_jpeg_from_mjpeg(session, url)
+            frame = await _extract_jpeg_from_mjpeg(async_get_clientsession(self.hass), url)
 
         if frame:
             self._last_frame = frame
@@ -201,19 +177,16 @@ class AD5XStreamCamera(CoordinatorEntity[FlashForgeAD5XCoordinator], Camera):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         return {
-            "ad5x_entry_id": self.coordinator.entry.entry_id,
-            "ad5x_key": self._key,
+            "ff_entry_id": self.coordinator.entry.entry_id,
+            "ff_key": self._key,
             "stream_url": self._stream_url or "",
         }
 
 
 async def async_setup_entry(
-    hass: HomeAssistant,
-    entry: ConfigEntry,
-    async_add_entities: AddEntitiesCallback,
+    hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
-    """Set up AD5X camera entities only when the Camera module is enabled."""
-    coordinator: FlashForgeAD5XCoordinator = hass.data[DOMAIN][entry.entry_id]
+    coordinator: FlashForgeCoordinator = hass.data[DOMAIN][entry.entry_id]
     if not coordinator.get_conf(CONF_ENABLE_CAMERA, False):
         return
 
@@ -222,7 +195,7 @@ async def async_setup_entry(
 
     if mode in (CAMERA_MODE_NATIVE, CAMERA_MODE_BOTH):
         entities.append(
-            AD5XStreamCamera(
+            FlashForgeStreamCamera(
                 coordinator=coordinator,
                 key="native_camera",
                 name="Native Camera",
@@ -232,22 +205,15 @@ async def async_setup_entry(
         )
 
     if mode in (CAMERA_MODE_EXTERNAL, CAMERA_MODE_BOTH):
-        existing_cam_entity = str(
-            coordinator.get_conf(CONF_EXTERNAL_CAMERA_ENTITY, "") or ""
-        ).strip()
-        raw_ext_url = str(
-            coordinator.get_conf(CONF_EXTERNAL_STREAM_URL, "") or ""
-        ).strip()
+        existing_cam_entity = str(coordinator.get_conf(CONF_EXTERNAL_CAMERA_ENTITY, "") or "").strip()
+        raw_ext_url = str(coordinator.get_conf(CONF_EXTERNAL_STREAM_URL, "") or "").strip()
         if raw_ext_url and not existing_cam_entity:
             entities.append(
-                AD5XStreamCamera(
+                FlashForgeStreamCamera(
                     coordinator=coordinator,
                     key="external_camera",
                     name="External Camera",
-                    url_getter=lambda c: str(
-                        c.get_conf(CONF_EXTERNAL_STREAM_URL, "") or ""
-                    ).strip()
-                    or None,
+                    url_getter=lambda c: str(c.get_conf(CONF_EXTERNAL_STREAM_URL, "") or "").strip() or None,
                     require_printer_online=False,
                 )
             )

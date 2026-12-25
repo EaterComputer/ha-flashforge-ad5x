@@ -1,4 +1,4 @@
-"""Image platform exposing the active or selected 3D model thumbnail from the FlashForge AD5X."""
+"""Image platform exposing the active or selected 3D model thumbnail from the FlashForge printer."""
 
 from __future__ import annotations
 
@@ -14,9 +14,8 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
-from .coordinator import FlashForgeAD5XCoordinator
+from .coordinator import FlashForgeCoordinator
 
-# Minimal 1x1 transparent PNG placeholder when no file thumbnail has been loaded yet
 _EMPTY_PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
 )
@@ -34,16 +33,14 @@ def _detect_mime_type(data: bytes | None) -> str:
     return "image/png"
 
 
-class AD5XPrintThumbnailImage(
-    CoordinatorEntity[FlashForgeAD5XCoordinator], ImageEntity
+class FlashForgePrintThumbnailImage(
+    CoordinatorEntity[FlashForgeCoordinator], ImageEntity
 ):
-    """Serves the G-code / 3MF preview thumbnail fetched via `/gcodeThumb` or `/getThum`."""
-
     _attr_has_entity_name = True
     _attr_name = "Model Preview Thumbnail"
     _attr_icon = "mdi:cube-scan"
 
-    def __init__(self, coordinator: FlashForgeAD5XCoordinator) -> None:
+    def __init__(self, coordinator: FlashForgeCoordinator) -> None:
         CoordinatorEntity.__init__(self, coordinator)
         ImageEntity.__init__(self, coordinator.hass)
         self._attr_unique_id = f"{coordinator.entry.entry_id}_thumbnail"
@@ -74,18 +71,15 @@ class AD5XPrintThumbnailImage(
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         return {
-            "ad5x_entry_id": self.coordinator.entry.entry_id,
-            "ad5x_key": "thumbnail",
+            "ff_entry_id": self.coordinator.entry.entry_id,
+            "ff_key": "thumbnail",
             "filename": self.coordinator.thumbnail_filename,
             "has_thumbnail": bool(self.coordinator.thumbnail_bytes),
         }
 
 
 async def async_setup_entry(
-    hass: HomeAssistant,
-    entry: ConfigEntry,
-    async_add_entities: AddEntitiesCallback,
+    hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
-    """Set up the AD5X model preview thumbnail image entity."""
-    coordinator: FlashForgeAD5XCoordinator = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities([AD5XPrintThumbnailImage(coordinator)])
+    coordinator: FlashForgeCoordinator = hass.data[DOMAIN][entry.entry_id]
+    async_add_entities([FlashForgePrintThumbnailImage(coordinator)])

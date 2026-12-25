@@ -1,4 +1,4 @@
-"""Button platform for FlashForge AD5X job control, homing, calibration, IFS load/unload, and timelapses."""
+"""Button platform for FlashForge job controls, scheduled cooldown power-off, camera reload, IFS, and timelapses."""
 
 from __future__ import annotations
 
@@ -12,20 +12,18 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN
-from .coordinator import FlashForgeAD5XCoordinator
+from .const import CONF_EXTERNAL_CAMERA_ENTITY, DOMAIN
+from .coordinator import FlashForgeCoordinator
 
 
 @dataclass(frozen=True, kw_only=True)
-class AD5XButtonDescription(ButtonEntityDescription):
-    """Describes an AD5X action button."""
-
-    press_fn: Callable[[FlashForgeAD5XCoordinator], Awaitable[Any]]
+class FlashForgeButtonDescription(ButtonEntityDescription):
+    press_fn: Callable[[FlashForgeCoordinator], Awaitable[Any]]
     require_online: bool = True
-    enabled_fn: Callable[[FlashForgeAD5XCoordinator], bool] = lambda _c: True
+    enabled_fn: Callable[[FlashForgeCoordinator], bool] = lambda _c: True
 
 
-async def _start_selected_print(c: FlashForgeAD5XCoordinator) -> None:
+async def _start_selected_print(c: FlashForgeCoordinator) -> None:
     opts = c.persistent_state.get("print_options") or {}
     mappings = c.build_material_mappings(filename=c.selected_file)
     await c.api.async_start_print(
@@ -34,79 +32,114 @@ async def _start_selected_print(c: FlashForgeAD5XCoordinator) -> None:
         leveling_before_print=bool(opts.get("leveling", True)),
         flow_calibration=bool(opts.get("flow", False)),
         first_layer_inspection=bool(opts.get("inspection", False)),
+        use_matl_station=c.capabilities.has_ifs,
     )
     await c.async_request_refresh()
 
 
-async def _check_firmware_btn(c: FlashForgeAD5XCoordinator) -> None:
+async def _check_firmware_btn(c: FlashForgeCoordinator) -> None:
     detail = (c.data or {}).get("detail") or {}
     cur_sw = str(detail.get("firmwareVersion") or "3.1.5")
-    c.firmware_info = await c.api.async_check_firmware_updates(current_software=cur_sw)
+    c.firmware_info = await c.api.async_check_firmware_updates(
+        current_software=cur_sw,
+        ota_pid=c.capabilities.ota_pid,
+        ota_printer_name=c.capabilities.ota_printer_name,
+    )
     c.async_update_listeners()
 
 
-BUTTONS: tuple[AD5XButtonDescription, ...] = (
-    AD5XButtonDescription(
+async def _reload_camera_btn(c: FlashForgeCoordinator) -> None:
+    cam_ent = str(c.get_conf(CONF_EXTERNAL_CAMERA_ENTITY, "") or "").strip()
+    if cam_ent:
+        await c.power_manager._async_reload_camera_entries([cam_ent])
+
+
+BUTTONS: tuple[FlashForgeButtonDescription, ...] = (
+    FlashForgeButtonDescription(
         key="pause_print",
         name="Pause Print",
         icon="mdi:pause-circle-outline",
         press_fn=lambda c: c.api.async_job_control("pause"),
     ),
-    AD5XButtonDescription(
+    FlashForgeButtonDescription(
         key="resume_print",
         name="Resume Print",
         icon="mdi:play-circle-outline",
         press_fn=lambda c: c.api.async_job_control("continue"),
     ),
-    AD5XButtonDescription(
+    FlashForgeButtonDescription(
         key="cancel_print",
         name="Cancel Print",
         icon="mdi:stop-circle-outline",
         press_fn=lambda c: c.api.async_job_control("cancel"),
     ),
-    AD5XButtonDescription(
+    FlashForgeButtonDescription(
         key="clear_bed",
         name="Clear Build Plate Status",
         icon="mdi:tray-remove",
         press_fn=lambda c: c.api.async_clear_platform(),
     ),
-    AD5XButtonDescription(
+    FlashForgeButtonDescription(
         key="home_axes",
         name="Home All Axes",
         icon="mdi:home-import-outline",
         press_fn=lambda c: c.api.async_home(),
     ),
-    AD5XButtonDescription(
+    FlashForgeButtonDescription(
         key="calibrate_bed",
         name="Run Bed Leveling Calibration",
         icon="mdi:tray-arrow-down",
         press_fn=lambda c: c.api.async_calibrate(leveling=True, vibration=False),
     ),
-    AD5XButtonDescription(
+    FlashForgeButtonDescription(
         key="calibrate_vibration",
         name="Run Vibration Compensation",
         icon="mdi:vibrate",
         press_fn=lambda c: c.api.async_calibrate(leveling=False, vibration=True),
     ),
-    AD5XButtonDescription(
+    FlashForgeButtonDescription(
+        key="schedule_cooldown_power_off",
+        name="Schedule Power-Off When Cooled",
+        icon="mdi:power-sleep",
+        press_fn=lambda c: c.power_manager.async_schedule_cooldown_power_off(),
+        require_online=False,
+        enabled_fn=lambda c: c.power_manager.has_smart_plug,
+    ),
+    FlashForgeButtonDescription(
+        key="reload_camera",
+        name="Refresh External Camera Integration",
+        icon="mdi:camera-retake-outline",
+        press_fn=_reload_camera_btn,
+        require_online=False,
+        enabled_fn=lambda c: bool(c.get_conf(CONF_EXTERNAL_CAMERA_ENTITY)),
+    ),
+    FlashForgeButtonDescription(
         key="start_selected_file",
         name="Print Selected File",
         icon="mdi:printer-3d-nozzle-alert",
         press_fn=_start_selected_print,
         enabled_fn=lambda c: c.files_enabled,
     ),
-    AD5XButtonDescription(
+    FlashForgeButtonDescription(
         key="refresh_spoolman",
-        name="Refresh Spoolman Inventory",
+        name="Refresh Filament Inventory",
         icon="mdi:database-sync-outline",
         press_fn=lambda c: c.async_refresh_spoolman_cache(),
         require_online=False,
         enabled_fn=lambda c: c.spoolman_enabled,
     ),
-    AD5XButtonDescription(
+    FlashForgeButtonDescription(
+        key="check_filament",
+        name="Check Filament Sufficiency",
+        icon="mdi:scale-balance",
+        press_fn=lambda c: c.async_check_filament_sufficiency(notify=True),
+        require_online=False,
+        enabled_fn=lambda c: c.spoolman_enabled,
+    ),
+    FlashForgeButtonDescription(
         key="check_firmware",
         name="Check for Firmware Updates",
-        icon="mdi:cloud-Sync-outline",
+        icon="mdi:cloud-sync-outline",
         press_fn=_check_firmware_btn,
         require_online=False,
         enabled_fn=lambda c: c.firmware_check_enabled,
@@ -114,21 +147,17 @@ BUTTONS: tuple[AD5XButtonDescription, ...] = (
 )
 
 
-class AD5XActionButton(CoordinatorEntity[FlashForgeAD5XCoordinator], ButtonEntity):
-    """Standard AD5X button entity."""
-
-    entity_description: AD5XButtonDescription
+class FlashForgeActionButton(CoordinatorEntity[FlashForgeCoordinator], ButtonEntity):
+    entity_description: FlashForgeButtonDescription
     _attr_has_entity_name = True
 
     def __init__(
-        self, coordinator: FlashForgeAD5XCoordinator, description: AD5XButtonDescription
+        self, coordinator: FlashForgeCoordinator, description: FlashForgeButtonDescription
     ) -> None:
         super().__init__(coordinator)
         self.entity_description = description
         self._attr_unique_id = f"{coordinator.entry.entry_id}_{description.key}"
         self._attr_device_info = coordinator.device_info
-        if description.key == "check_firmware":
-            self._attr_icon = "mdi:cloud-sync-outline"
 
     @property
     def available(self) -> bool:
@@ -144,21 +173,17 @@ class AD5XActionButton(CoordinatorEntity[FlashForgeAD5XCoordinator], ButtonEntit
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         return {
-            "ad5x_entry_id": self.coordinator.entry.entry_id,
-            "ad5x_key": self.entity_description.key,
+            "ff_entry_id": self.coordinator.entry.entry_id,
+            "ff_key": self.entity_description.key,
         }
 
 
-class AD5XIfsSlotLoadUnloadButton(
-    CoordinatorEntity[FlashForgeAD5XCoordinator], ButtonEntity
+class FlashForgeIfsSlotLoadUnloadButton(
+    CoordinatorEntity[FlashForgeCoordinator], ButtonEntity
 ):
-    """Per-slot IFS Load or Unload button."""
-
     _attr_has_entity_name = True
 
-    def __init__(
-        self, coordinator: FlashForgeAD5XCoordinator, slot_id: int, unload: bool
-    ) -> None:
+    def __init__(self, coordinator: FlashForgeCoordinator, slot_id: int, unload: bool) -> None:
         super().__init__(coordinator)
         self.slot_id = slot_id
         self.unload = unload
@@ -180,22 +205,18 @@ class AD5XIfsSlotLoadUnloadButton(
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         return {
-            "ad5x_entry_id": self.coordinator.entry.entry_id,
-            "ad5x_key": self._key,
+            "ff_entry_id": self.coordinator.entry.entry_id,
+            "ff_key": self._key,
             "slot": self.slot_id,
         }
 
 
-class AD5XTimelapseActionButton(
-    CoordinatorEntity[FlashForgeAD5XCoordinator], ButtonEntity
+class FlashForgeTimelapseActionButton(
+    CoordinatorEntity[FlashForgeCoordinator], ButtonEntity
 ):
-    """Snapshot, Compile, and Clear buttons for Timelapse channels."""
-
     _attr_has_entity_name = True
 
-    def __init__(
-        self, coordinator: FlashForgeAD5XCoordinator, channel_key: str, action: str
-    ) -> None:
+    def __init__(self, coordinator: FlashForgeCoordinator, channel_key: str, action: str) -> None:
         super().__init__(coordinator)
         self.channel_key = channel_key
         self.tl_action = action
@@ -203,12 +224,10 @@ class AD5XTimelapseActionButton(
         suffix = f" ({ch.label})" if len(coordinator.timelapse_manager.channels) > 1 else ""
         labels = {
             "snapshot": ("Timelapse Capture Snapshot", "mdi:camera-plus-outline"),
-            "compile": ("Timelapse Compile MP4", "mdi:movie-Roll"),
+            "compile": ("Timelapse Compile MP4", "mdi:movie-roll"),
             "clear": ("Timelapse Clear Snapshots", "mdi:delete-sweep-outline"),
         }
         title, icon = labels[action]
-        if icon == "mdi:movie-Roll":
-            icon = "mdi:movie-roll"
         self._key = f"timelapse_{action}_{channel_key}"
         self._attr_name = f"{title}{suffix}"
         self._attr_icon = icon
@@ -227,32 +246,30 @@ class AD5XTimelapseActionButton(
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         return {
-            "ad5x_entry_id": self.coordinator.entry.entry_id,
-            "ad5x_key": self._key,
+            "ff_entry_id": self.coordinator.entry.entry_id,
+            "ff_key": self._key,
             "channel": self.channel_key,
         }
 
 
 async def async_setup_entry(
-    hass: HomeAssistant,
-    entry: ConfigEntry,
-    async_add_entities: AddEntitiesCallback,
+    hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
-    """Set up AD5X buttons."""
-    coordinator: FlashForgeAD5XCoordinator = hass.data[DOMAIN][entry.entry_id]
+    coordinator: FlashForgeCoordinator = hass.data[DOMAIN][entry.entry_id]
     entities: list[ButtonEntity] = [
-        AD5XActionButton(coordinator, desc)
+        FlashForgeActionButton(coordinator, desc)
         for desc in BUTTONS
         if desc.enabled_fn(coordinator)
     ]
 
-    for slot_id in (1, 2, 3, 4):
-        entities.append(AD5XIfsSlotLoadUnloadButton(coordinator, slot_id, unload=False))
-        entities.append(AD5XIfsSlotLoadUnloadButton(coordinator, slot_id, unload=True))
+    if coordinator.capabilities.has_ifs:
+        for slot_id in coordinator.slot_ids:
+            entities.append(FlashForgeIfsSlotLoadUnloadButton(coordinator, slot_id, unload=False))
+            entities.append(FlashForgeIfsSlotLoadUnloadButton(coordinator, slot_id, unload=True))
 
     if coordinator.timelapse_manager.enabled:
         for ch_key in coordinator.timelapse_manager.channels:
             for act in ("snapshot", "compile", "clear"):
-                entities.append(AD5XTimelapseActionButton(coordinator, ch_key, act))
+                entities.append(FlashForgeTimelapseActionButton(coordinator, ch_key, act))
 
     async_add_entities(entities)

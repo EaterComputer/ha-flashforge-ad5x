@@ -1,4 +1,4 @@
-"""Async API client for FlashForge AD5X (HTTP :8898 + TCP G-code :8899 + Firmware OTA)."""
+"""Async local LAN HTTP (:8898), raw TCP G-code (:8899), and OTA firmware client for FlashForge printers."""
 
 from __future__ import annotations
 
@@ -8,14 +8,15 @@ import json
 import logging
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import aiohttp
 
 from .const import (
     DEFAULT_HTTP_PORT,
     DEFAULT_TCP_PORT,
-    DEFAULT_UPDATE_SERVER_DOWNLOAD,
-    DEFAULT_UPDATE_SERVER_GLOBAL,
+    DEFAULT_UPDATE_SERVER_DOWNLOAD_BASE,
+    DEFAULT_UPDATE_SERVER_GLOBAL_BASE,
     DEFAULT_UPDATE_SERVER_MODULAR,
     normalize_hex_color,
 )
@@ -24,19 +25,19 @@ _LOGGER = logging.getLogger(__name__)
 
 
 class FlashForgeError(Exception):
-    """Base exception for FlashForge AD5X errors."""
+    """Base exception for FlashForge API errors."""
 
 
 class FlashForgeConnectionError(FlashForgeError):
-    """Raised when the printer cannot be reached."""
+    """Raised when the printer is offline or unreachable."""
 
 
 class FlashForgeAuthError(FlashForgeError):
-    """Raised when serialNumber or checkCode is rejected by the printer."""
+    """Raised when the printer rejects serialNumber or checkCode."""
 
 
-class FlashForgeAD5XApiClient:
-    """Async client for the FlashForge AD5X local HTTP and TCP interfaces."""
+class FlashForgeApiClient:
+    """Async client communicating with modern FlashForge LAN HTTP (:8898) & TCP (:8899) APIs."""
 
     def __init__(
         self,
@@ -47,7 +48,6 @@ class FlashForgeAD5XApiClient:
         http_port: int = DEFAULT_HTTP_PORT,
         tcp_port: int = DEFAULT_TCP_PORT,
     ) -> None:
-        """Initialize the API client."""
         self._session = session
         self.host = host.strip()
         self.serial_number = serial_number.strip()
@@ -57,11 +57,9 @@ class FlashForgeAD5XApiClient:
 
     @property
     def base_url(self) -> str:
-        """Return base HTTP URL for port 8898."""
         return f"http://{self.host}:{self.http_port}"
 
-    def _auth_body(self) -> dict[str, Any]:
-        """Return base authentication dictionary."""
+    def _auth_body(self) -> dict[str, str]:
         return {
             "serialNumber": self.serial_number,
             "checkCode": self.check_code,
@@ -69,93 +67,84 @@ class FlashForgeAD5XApiClient:
 
     async def _post_json(
         self,
-        endpoint: str,
+        path: str,
         payload: dict[str, Any],
-        timeout: float = 5.0,
+        timeout: float = 4.0,
     ) -> dict[str, Any]:
-        """Perform an authenticated JSON POST to the AD5X HTTP API."""
-        url = f"{self.base_url}{endpoint}"
+        url = f"{self.base_url}{path}"
         try:
             async with self._session.post(
                 url,
                 json=payload,
-                headers={"Content-Type": "application/json"},
                 timeout=aiohttp.ClientTimeout(total=timeout),
             ) as resp:
                 text = await resp.text()
+                if resp.status in (401, 403):
+                    raise FlashForgeAuthError(f"HTTP {resp.status}: invalid credentials")
                 if resp.status >= 400:
-                    raise FlashForgeConnectionError(
-                        f"HTTP {resp.status} from {url}: {text[:200]}"
-                    )
-                if not text.strip():
-                    return {}
+                    raise FlashForgeConnectionError(f"HTTP {resp.status} from {path}: {text[:200]}")
                 try:
-                    data = json.loads(text)
+                    data = json.loads(text) if text.strip() else {}
                 except json.JSONDecodeError as err:
-                    raise FlashForgeConnectionError(
-                        f"Invalid JSON from {url}: {err}"
-                    ) from err
-
-                code = data.get("code")
-                if code is not None and code not in (0, "0"):
-                    msg = data.get("message") or data.get("msg") or f"API error code {code}"
-                    if code in (1, 401, 403) or "check" in str(msg).lower() or "serial" in str(msg).lower():
-                        raise FlashForgeAuthError(str(msg))
-                return data
+                    raise FlashForgeError(f"Invalid JSON from {path}: {text[:120]}") from err
         except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as err:
-            raise FlashForgeConnectionError(f"Cannot connect to {url}: {err}") from err
+            raise FlashForgeConnectionError(f"Unable to reach {url}: {err}") from err
+
+        if isinstance(data, dict):
+            code = data.get("code")
+            msg = str(data.get("message") or "")
+            if code not in (None, 0, "0"):
+                lowered = msg.lower()
+                if any(k in lowered for k in ("checkcode", "serial", "auth", "permission", "sign")):
+                    raise FlashForgeAuthError(f"Printer rejected credentials (code={code}): {msg}")
+                raise FlashForgeError(f"Printer returned error code={code}: {msg}")
+        return data
 
     async def async_get_detail(self, timeout: float = 2.5) -> dict[str, Any]:
-        """Query `/detail` for full printer and IFS telemetry."""
+        """Poll `/detail` and return the inner `detail` telemetry dict."""
         data = await self._post_json("/detail", self._auth_body(), timeout=timeout)
         detail = data.get("detail")
         if not isinstance(detail, dict):
-            if data.get("code") not in (None, 0, "0"):
-                raise FlashForgeAuthError(
-                    data.get("message", f"Rejected by printer (code={data.get('code')})")
-                )
-            raise FlashForgeConnectionError("Missing 'detail' object in printer response")
+            raise FlashForgeError("Missing 'detail' object in /detail response")
         return detail
 
-    async def async_get_gcode_list(self, timeout: float = 8.0) -> dict[str, Any]:
-        """Query `/gcodeList` for stored G-code/3MF files and tool metadata."""
+    async def async_get_gcode_list(self, timeout: float = 5.0) -> dict[str, Any]:
+        """Fetch stored `.gcode` / `.3mf` files and multi-tool metadata from `/gcodeList`."""
         data = await self._post_json("/gcodeList", self._auth_body(), timeout=timeout)
         return {
             "files": data.get("gcodeList") or [],
             "details": data.get("gcodeListDetail") or [],
         }
 
-    async def async_get_gcode_thumb(
-        self, filename: str, timeout: float = 6.0
-    ) -> bytes | None:
-        """Fetch embedded preview thumbnail for a specific file via `/gcodeThumb`."""
+    async def async_get_gcode_thumb(self, filename: str, timeout: float = 6.0) -> bytes | None:
+        """Fetch base64-encoded PNG/BMP thumbnail for a stored file via `/gcodeThumb`."""
         if not filename:
             return None
-        payload = {**self._auth_body(), "fileName": filename}
         try:
-            data = await self._post_json("/gcodeThumb", payload, timeout=timeout)
-        except FlashForgeError:
-            return None
-        b64_str = data.get("imageData")
-        if not b64_str or not isinstance(b64_str, str):
-            return None
-        if "," in b64_str:
-            b64_str = b64_str.split(",", 1)[1]
-        try:
-            return base64.b64decode(b64_str)
-        except (ValueError, TypeError):
-            return None
+            data = await self._post_json(
+                "/gcodeThumb",
+                {**self._auth_body(), "fileName": filename},
+                timeout=timeout,
+            )
+            raw_b64 = data.get("imageData")
+            if isinstance(raw_b64, str) and raw_b64.strip():
+                return base64.b64decode(raw_b64.strip())
+        except (FlashForgeError, ValueError):
+            pass
+        return None
 
     async def async_get_active_thumb(self, timeout: float = 5.0) -> bytes | None:
-        """Fetch active print job thumbnail via `/getThum` fallback."""
+        """Fetch raw binary thumbnail for the currently active print via `/getThum`."""
         url = f"{self.base_url}/getThum"
         try:
-            async with self._session.get(
-                url, timeout=aiohttp.ClientTimeout(total=timeout)
+            async with self._session.post(
+                url,
+                json=self._auth_body(),
+                timeout=aiohttp.ClientTimeout(total=timeout),
             ) as resp:
                 if resp.status == 200:
                     body = await resp.read()
-                    if body and len(body) > 64:
+                    if len(body) > 64:
                         return body
         except (aiohttp.ClientError, asyncio.TimeoutError, OSError):
             pass
@@ -164,7 +153,6 @@ class FlashForgeAD5XApiClient:
     async def async_send_control(
         self, cmd: str, args: dict[str, Any] | None = None, timeout: float = 6.0
     ) -> dict[str, Any]:
-        """Send a `/control` command payload to the printer."""
         cmd_payload: dict[str, Any] = {"cmd": cmd}
         if args is not None:
             cmd_payload["args"] = args
@@ -172,29 +160,32 @@ class FlashForgeAD5XApiClient:
         return await self._post_json("/control", payload, timeout=timeout)
 
     async def async_set_light(self, enabled: bool) -> dict[str, Any]:
-        """Turn the printer chamber LED light on or off."""
         return await self.async_send_control(
             "lightControl_cmd", {"status": "open" if enabled else "close"}
         )
 
-    async def async_job_control(self, action: str) -> dict[str, Any]:
-        """Control active print job: 'pause', 'continue', or 'cancel'."""
+    async def async_set_filtration(
+        self, internal_open: bool, external_open: bool
+    ) -> dict[str, Any]:
+        """Control internal/external air filtration fans on 5M Pro / Creator 5 Pro."""
         return await self.async_send_control(
-            "jobCtl_cmd", {"jobID": "", "action": action}
+            "circulateCtl_cmd",
+            {
+                "internal": "open" if internal_open else "close",
+                "external": "open" if external_open else "close",
+            },
         )
+
+    async def async_job_control(self, action: str) -> dict[str, Any]:
+        return await self.async_send_control("jobCtl_cmd", {"jobID": "", "action": action})
 
     async def async_clear_platform(self) -> dict[str, Any]:
-        """Clear build plate state (`setClearPlatform`) after a completed print."""
-        return await self.async_send_control(
-            "stateCtrl_cmd", {"action": "setClearPlatform"}
-        )
+        return await self.async_send_control("stateCtrl_cmd", {"action": "setClearPlatform"})
 
     async def async_home(self) -> dict[str, Any]:
-        """Home all printer axes (`homingCtrl_cmd`)."""
         return await self.async_send_control("homingCtrl_cmd", None)
 
     async def async_move(self, axis: str, delta: float) -> dict[str, Any]:
-        """Jog axis ('x', 'y', or 'z') by delta millimeters."""
         return await self.async_send_control(
             "moveCtrl_cmd", {"axis": axis.lower(), "delta": float(delta)}
         )
@@ -202,7 +193,6 @@ class FlashForgeAD5XApiClient:
     async def async_calibrate(
         self, leveling: bool = True, vibration: bool = False
     ) -> dict[str, Any]:
-        """Start bed leveling and/or vibration compensation calibration."""
         return await self.async_send_control(
             "calibration_cmd",
             {
@@ -212,13 +202,11 @@ class FlashForgeAD5XApiClient:
         )
 
     async def async_set_bed_temp(self, temperature: int) -> dict[str, Any]:
-        """Set target build plate temperature (°C)."""
         return await self.async_send_control(
             "temperatureCtl_cmd", {"platform": max(0, min(130, int(temperature)))}
         )
 
     async def async_set_extruder_temp(self, temperature: int) -> dict[str, Any]:
-        """Set target nozzle temperature (°C)."""
         return await self.async_send_control(
             "temperatureCtl_cmd", {"rightNozzle": max(0, min(330, int(temperature)))}
         )
@@ -228,27 +216,25 @@ class FlashForgeAD5XApiClient:
         z_offset: float,
         speed_pct: int,
         cooling_fan_pct: int,
+        chamber_fan_pct: int = 0,
     ) -> dict[str, Any]:
-        """Adjust live print parameters (`printerCtl_cmd`)."""
         return await self.async_send_control(
             "printerCtl_cmd",
             {
                 "zAxisCompensation": round(float(z_offset), 3),
                 "speed": int(speed_pct),
                 "coolingFan": int(cooling_fan_pct),
-                "chamberFan": 0,
+                "chamberFan": int(chamber_fan_pct),
                 "coolingLeftFan": 0,
             },
         )
 
     async def async_rename_printer(self, new_name: str) -> dict[str, Any]:
-        """Rename the printer on the local network."""
         return await self.async_send_control("reName_cmd", {"name": new_name.strip()})
 
     async def async_configure_ifs_slot(
         self, slot: int, material: str, hex_color: str
     ) -> dict[str, Any]:
-        """Configure material type and RGB color for an IFS slot (1-4)."""
         return await self.async_send_control(
             "msConfig_cmd",
             {
@@ -261,50 +247,47 @@ class FlashForgeAD5XApiClient:
     async def async_ifs_load_unload(
         self, slot: int, unload: bool = False
     ) -> dict[str, Any]:
-        """Trigger IFS filament load (action=0) or unload (action=1) for a slot."""
         return await self.async_send_control(
             "ms_cmd",
-            {
-                "slot": int(slot),
-                "action": 1 if unload else 0,
-            },
+            {"slot": int(slot), "action": 1 if unload else 0},
         )
 
     async def async_start_print(
         self,
         filename: str,
-        material_mappings: list[dict[str, Any]],
+        material_mappings: list[dict[str, Any]] | None = None,
         leveling_before_print: bool = False,
         flow_calibration: bool = False,
         first_layer_inspection: bool = False,
         use_matl_station: bool = True,
         timelapse_video: bool = False,
     ) -> dict[str, Any]:
-        """Start printing an internal file via `/printGcode` with multi-tool IFS mappings."""
-        payload = {
+        payload: dict[str, Any] = {
             **self._auth_body(),
             "fileName": filename,
             "levelingBeforePrint": bool(leveling_before_print),
             "flowCalibration": bool(flow_calibration),
             "firstLayerInspection": bool(first_layer_inspection),
             "timeLapseVideo": bool(timelapse_video),
-            "useMatlStation": bool(use_matl_station),
-            "gcodeToolCnt": max(1, len(material_mappings)),
-            "materialMappings": material_mappings,
         }
+        if use_matl_station and material_mappings:
+            payload["useMatlStation"] = True
+            payload["gcodeToolCnt"] = max(1, len(material_mappings))
+            payload["materialMappings"] = material_mappings
+        else:
+            payload["useMatlStation"] = False
         return await self._post_json("/printGcode", payload, timeout=12.0)
 
     async def async_upload_gcode(
         self,
         file_path: Path,
-        material_mappings: list[dict[str, Any]],
+        material_mappings: list[dict[str, Any]] | None = None,
         print_now: bool = False,
         leveling_before_print: bool = False,
         flow_calibration: bool = False,
         first_layer_inspection: bool = False,
         use_matl_station: bool = True,
     ) -> dict[str, Any]:
-        """Upload a local `.gcode` or `.3mf` file from disk to the printer via `/uploadGcode`."""
         if not file_path.is_file():
             raise FlashForgeError(f"File not found: {file_path}")
         file_bytes = await asyncio.to_thread(file_path.read_bytes)
@@ -323,33 +306,31 @@ class FlashForgeAD5XApiClient:
         self,
         filename: str,
         file_bytes: bytes,
-        material_mappings: list[dict[str, Any]],
+        material_mappings: list[dict[str, Any]] | None = None,
         print_now: bool = False,
         leveling_before_print: bool = False,
         flow_calibration: bool = False,
         first_layer_inspection: bool = False,
         use_matl_station: bool = True,
     ) -> dict[str, Any]:
-        """Upload raw `.gcode` or `.3mf` bytes to the printer via `/uploadGcode`."""
-        filesize = len(file_bytes)
-        mapping_b64 = base64.b64encode(
-            json.dumps(material_mappings).encode("utf-8")
-        ).decode("ascii")
-
-        headers = {
+        headers: dict[str, str] = {
             "Expect": "",
             "serialNumber": self.serial_number,
             "checkCode": self.check_code,
-            "fileSize": str(filesize),
+            "fileSize": str(len(file_bytes)),
             "printNow": "true" if print_now else "false",
             "levelingBeforePrint": "true" if leveling_before_print else "false",
             "flowCalibration": "true" if flow_calibration else "false",
             "firstLayerInspection": "true" if first_layer_inspection else "false",
             "timeLapseVideo": "false",
-            "useMatlStation": "true" if use_matl_station else "false",
-            "gcodeToolCnt": str(max(1, len(material_mappings))),
-            "materialMappings": mapping_b64,
+            "useMatlStation": "true" if (use_matl_station and material_mappings) else "false",
         }
+        if use_matl_station and material_mappings:
+            mapping_b64 = base64.b64encode(
+                json.dumps(material_mappings).encode("utf-8")
+            ).decode("ascii")
+            headers["gcodeToolCnt"] = str(max(1, len(material_mappings)))
+            headers["materialMappings"] = mapping_b64
 
         form = aiohttp.FormData()
         form.add_field(
@@ -369,9 +350,7 @@ class FlashForgeAD5XApiClient:
             ) as resp:
                 text = await resp.text()
                 if resp.status >= 400:
-                    raise FlashForgeConnectionError(
-                        f"Upload failed (HTTP {resp.status}): {text[:200]}"
-                    )
+                    raise FlashForgeConnectionError(f"Upload failed (HTTP {resp.status}): {text[:200]}")
                 try:
                     return json.loads(text) if text.strip() else {"code": 0}
                 except json.JSONDecodeError:
@@ -379,10 +358,8 @@ class FlashForgeAD5XApiClient:
         except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as err:
             raise FlashForgeConnectionError(f"Upload failed: {err}") from err
 
-    async def async_send_raw_gcode(
-        self, command: str, timeout: float = 4.0
-    ) -> str:
-        """Send a raw G-code/M-code command over TCP port 8899 and return the response."""
+    async def async_send_raw_gcode(self, command: str, timeout: float = 4.0) -> str:
+        """Send a raw G-code/M-code command over TCP port 8899 and return response."""
         clean = command.strip()
         if not clean:
             return ""
@@ -395,9 +372,7 @@ class FlashForgeAD5XApiClient:
                 timeout=timeout,
             )
         except (asyncio.TimeoutError, OSError) as err:
-            raise FlashForgeConnectionError(
-                f"TCP {self.host}:{self.tcp_port} unreachable: {err}"
-            ) from err
+            raise FlashForgeConnectionError(f"TCP {self.host}:{self.tcp_port} unreachable: {err}") from err
 
         try:
             writer.write(f"{clean}\r\n".encode("utf-8"))
@@ -424,12 +399,11 @@ class FlashForgeAD5XApiClient:
     async def async_check_firmware_updates(
         self,
         current_software: str,
+        ota_pid: str = "0026",
+        ota_printer_name: str = "AD5X",
         current_control: str = "1.1.1",
         current_kernel: str = "1.1.4",
         current_library: str = "2.0.1",
-        modular_url: str = DEFAULT_UPDATE_SERVER_MODULAR,
-        global_url: str = DEFAULT_UPDATE_SERVER_GLOBAL,
-        download_url: str = DEFAULT_UPDATE_SERVER_DOWNLOAD,
     ) -> dict[str, Any]:
         """Query FlashForge OTA servers for modular or global firmware updates."""
         result: dict[str, Any] = {
@@ -442,12 +416,12 @@ class FlashForgeAD5XApiClient:
             "KernelVersion": {"Version": current_kernel.strip()},
             "LibraryVersion": {"Version": current_library.strip()},
             "SoftwareVersion": {"Version": current_software.strip()},
-            "PID": "0026",
+            "PID": ota_pid,
             "VID": "2B71",
         }
         try:
             async with self._session.post(
-                modular_url,
+                DEFAULT_UPDATE_SERVER_MODULAR,
                 json=payload,
                 headers={"Content-Type": "application/json", "Cookie": "SessionID=666"},
                 ssl=False,
@@ -484,14 +458,11 @@ class FlashForgeAD5XApiClient:
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as err:
             _LOGGER.debug("Modular firmware check skipped/failed: %s", err)
 
-        # Fallback to global firmware list endpoint
         try:
-            sep = "&" if "?" in global_url else "?"
-            full_global_url = f"{global_url}{sep}version={current_software.strip()}"
+            q_name = quote(ota_printer_name)
+            global_url = f"{DEFAULT_UPDATE_SERVER_GLOBAL_BASE}?printerName={q_name}&version={quote(current_software.strip())}"
             async with self._session.get(
-                full_global_url,
-                ssl=False,
-                timeout=aiohttp.ClientTimeout(total=10.0),
+                global_url, ssl=False, timeout=aiohttp.ClientTimeout(total=10.0)
             ) as resp:
                 if resp.status == 200:
                     global_res = await resp.json(content_type=None)
@@ -514,11 +485,9 @@ class FlashForgeAD5XApiClient:
                         )
                         dl_file_url = ""
                         if new_ver:
-                            sep_dl = "&" if "?" in download_url else "?"
+                            dl_url = f"{DEFAULT_UPDATE_SERVER_DOWNLOAD_BASE}?printerName={q_name}&version={quote(new_ver)}"
                             async with self._session.get(
-                                f"{download_url}{sep_dl}version={new_ver}",
-                                ssl=False,
-                                timeout=aiohttp.ClientTimeout(total=10.0),
+                                dl_url, ssl=False, timeout=aiohttp.ClientTimeout(total=10.0)
                             ) as dl_resp:
                                 if dl_resp.status == 200:
                                     dl_json = await dl_resp.json(content_type=None)
@@ -535,7 +504,9 @@ class FlashForgeAD5XApiClient:
                                 "name": "Software",
                                 "version": new_ver,
                                 "url": dl_file_url,
-                                "filename": dl_file_url.rsplit("/", 1)[-1] if dl_file_url else f"AD5X_{new_ver}.tgz",
+                                "filename": dl_file_url.rsplit("/", 1)[-1]
+                                if dl_file_url
+                                else f"{ota_printer_name.replace(' ', '_')}_{new_ver}.tgz",
                                 "description": changelog,
                             }
                             result["release_notes"] = changelog
@@ -545,7 +516,6 @@ class FlashForgeAD5XApiClient:
         return result
 
     async def async_download_firmware(self, url: str, dest_path: Path) -> Path:
-        """Download a firmware archive from FlashForge servers to disk."""
         await asyncio.to_thread(dest_path.parent.mkdir, parents=True, exist_ok=True)
         async with self._session.get(
             url,

@@ -1,14 +1,14 @@
 {
-  "domain": "flashforge_ad5x",
-  "name": "FlashForge AD5X",
+  "domain": "flashforge",
+  "name": "FlashForge Printers",
   "after_dependencies": ["camera", "hassio", "lovelace"],
   "codeowners": ["@EaterComputer"],
   "config_flow": true,
   "dependencies": ["frontend", "http"],
-  "documentation": "https://github.com/EaterComputer/ha-flashforge-ad5x",
+  "documentation": "https://github.com/EaterComputer/ha-flashforge",
   "integration_type": "device",
   "iot_class": "local_polling",
-  "issue_tracker": "https://github.com/EaterComputer/ha-flashforge-ad5x/issues",
+  "issue_tracker": "https://github.com/EaterComputer/ha-flashforge/issues",
   "requirements": [],
-  "version": "1.0.1"
+  "version": "2.0.0"
 }

@@ -26,7 +26,7 @@ from .const import (
     CONF_EXTERNAL_CAMERA_ENTITY,
     CONF_EXTERNAL_CAMERA_SWITCH,
     CONF_EXTERNAL_STREAM_URL,
-    CONF_NATIVE_STREAM_OVERRIDE,
+    CONF_NOTIFY_TIMELAPSE_READY,
     CONF_TIMELAPSE_CROP,
     CONF_TIMELAPSE_FPS,
     CONF_TIMELAPSE_OUTPUT_DIR,
@@ -41,7 +41,7 @@ from .const import (
 )
 
 if TYPE_CHECKING:
-    from .coordinator import FlashForgeAD5XCoordinator
+    from .coordinator import FlashForgeCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -50,7 +50,6 @@ class TimelapseChannel:
     """State container for a single timelapse channel ('external' or 'native')."""
 
     def __init__(self, key: str, label: str, base_dir: Path) -> None:
-        """Initialize timelapse channel."""
         self.key = key
         self.label = label
         self.snapshots_dir = base_dir / f"snapshots_{key}"
@@ -64,12 +63,7 @@ class TimelapseChannel:
 class TimelapseManager:
     """Manages snapshot capture and MP4 timelapse compilation for External and/or Native cameras."""
 
-    def __init__(
-        self,
-        hass: HomeAssistant,
-        coordinator: FlashForgeAD5XCoordinator,
-    ) -> None:
-        """Initialize timelapse manager."""
+    def __init__(self, hass: HomeAssistant, coordinator: FlashForgeCoordinator) -> None:
         self.hass = hass
         self.coordinator = coordinator
         self.channels: dict[str, TimelapseChannel] = {}
@@ -79,7 +73,6 @@ class TimelapseManager:
 
     @property
     def enabled(self) -> bool:
-        """Return True if both Camera and Timelapse modules are enabled."""
         return bool(
             self.coordinator.get_conf(CONF_ENABLE_CAMERA, False)
             and self.coordinator.get_conf(CONF_ENABLE_TIMELAPSE, False)
@@ -98,14 +91,12 @@ class TimelapseManager:
 
     @property
     def crop_filter(self) -> str:
-        """Optional ffmpeg crop string `w:h:x:y` (empty = no crop)."""
         raw = str(self.coordinator.get_conf(CONF_TIMELAPSE_CROP, "") or "").strip()
         if raw.lower().startswith("crop="):
             raw = raw[5:]
         return raw
 
     def active_channel_keys(self) -> list[str]:
-        """Return enabled camera channel keys ('external', 'native')."""
         if not self.enabled:
             return []
         mode = self.coordinator.get_conf(CONF_CAMERA_MODE, CAMERA_MODE_EXTERNAL)
@@ -116,7 +107,6 @@ class TimelapseManager:
         return ["external"]
 
     async def async_setup(self) -> None:
-        """Initialize directories, count existing frames, and attach interval/guardian listeners."""
         self.async_unload()
         self.channels.clear()
         if not self.enabled:
@@ -137,7 +127,6 @@ class TimelapseManager:
             ch.frame_count = await asyncio.to_thread(self._count_jpegs, ch.snapshots_dir)
             self.channels[key] = ch
 
-        # Base 15-second timer drives 15s, 30s, and 60s modes cleanly
         self._unsub_timer = async_track_time_interval(
             self.hass, self._handle_timer_tick, timedelta(seconds=15)
         )
@@ -164,7 +153,6 @@ class TimelapseManager:
         return sum(1 for p in folder.glob("*.jpg") if p.is_file())
 
     async def async_set_mode(self, channel_key: str, mode: str) -> None:
-        """Update timelapse capture mode for a channel, applying guardian checks."""
         ch = self.channels.get(channel_key)
         if not ch or mode not in TIMELAPSE_MODES:
             return
@@ -177,13 +165,8 @@ class TimelapseManager:
                 if cam_sw:
                     st = self.hass.states.get(cam_sw)
                     if st and st.state == STATE_OFF:
-                        _LOGGER.warning(
-                            "External camera switch %s is off; keeping timelapse Disabled.",
-                            cam_sw,
-                        )
                         mode = TIMELAPSE_DISABLED
             elif channel_key == "native" and not self.coordinator.native_camera_stream_url:
-                _LOGGER.warning("Native camera stream URL unavailable; keeping timelapse Disabled.")
                 mode = TIMELAPSE_DISABLED
 
         ch.mode = mode
@@ -194,7 +177,6 @@ class TimelapseManager:
 
     @callback
     def _handle_timer_tick(self, _now: datetime) -> None:
-        """Trigger interval-based snapshots while printing."""
         self._tick_counter = (self._tick_counter + 1) % 4
         if not self.coordinator.is_printing:
             return
@@ -208,7 +190,6 @@ class TimelapseManager:
                 self.hass.async_create_task(self.async_capture_snapshot(key))
 
     def on_layer_changed(self, new_layer: int) -> None:
-        """Capture a snapshot on layer change for channels in 'By Layer' mode."""
         if not self.enabled or not self.coordinator.is_printing or new_layer <= 0:
             return
         for key, ch in self.channels.items():
@@ -216,7 +197,6 @@ class TimelapseManager:
                 self.hass.async_create_task(self.async_capture_snapshot(key))
 
     def on_print_completed(self) -> None:
-        """Compile MP4 timelapse and clean snapshots when print completes."""
         if not self.enabled:
             return
         for key, ch in self.channels.items():
@@ -228,7 +208,6 @@ class TimelapseManager:
         await self.async_compile_video(channel_key, clear_after=True)
 
     async def async_capture_snapshot(self, channel_key: str) -> bool:
-        """Capture a single JPEG frame for the specified channel."""
         ch = self.channels.get(channel_key)
         if not ch:
             return False
@@ -238,7 +217,6 @@ class TimelapseManager:
         dest = ch.snapshots_dir / f"frame_{stamp}.jpg"
         crop = self.crop_filter if channel_key == "external" else ""
 
-        # Path 1: Existing HA camera entity without crop -> direct internal frame fetch
         if channel_key == "external" and not crop:
             cam_ent = str(
                 self.coordinator.get_conf(CONF_EXTERNAL_CAMERA_ENTITY, "") or ""
@@ -258,7 +236,6 @@ class TimelapseManager:
                 except Exception as err:  # noqa: BLE001
                     _LOGGER.warning("Direct snapshot from %s failed: %s", cam_ent, err)
 
-        # Path 2: Stream URL (or HA camera entity stream with ffmpeg crop)
         stream_url = ""
         if channel_key == "external":
             stream_url = str(
@@ -276,7 +253,6 @@ class TimelapseManager:
                     if async_get_stream_source is not None:
                         stream_url = await async_get_stream_source(self.hass, cam_ent) or ""
                     if not stream_url and crop:
-                        # Capture raw image to temp file then crop with ffmpeg
                         from homeassistant.components.camera import async_get_image
 
                         img = await async_get_image(self.hass, cam_ent)
@@ -295,7 +271,6 @@ class TimelapseManager:
             stream_url = self.coordinator.native_camera_stream_url or ""
 
         if not stream_url:
-            _LOGGER.debug("No stream URL available for timelapse channel %s", channel_key)
             return False
 
         ok = await self._run_ffmpeg_snapshot(stream_url, dest, crop)
@@ -336,7 +311,6 @@ class TimelapseManager:
             return False
 
     async def async_clear_snapshots(self, channel_key: str) -> None:
-        """Delete temporary `.jpg` frames for a channel."""
         ch = self.channels.get(channel_key)
         if not ch:
             return
@@ -353,7 +327,6 @@ class TimelapseManager:
     async def async_compile_video(
         self, channel_key: str, clear_after: bool = True
     ) -> str | None:
-        """Compile captured `.jpg` snapshots into an H.264 `.mp4` timelapse."""
         ch = self.channels.get(channel_key)
         if not ch or ch.is_compiling:
             return None
@@ -368,7 +341,7 @@ class TimelapseManager:
         ch.is_compiling = True
         self.coordinator.async_update_listeners()
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        out_mp4 = ch.videos_dir / f"ad5x_{channel_key}_{stamp}.mp4"
+        out_mp4 = ch.videos_dir / f"flashforge_{channel_key}_{stamp}.mp4"
 
         cmd = [
             "ffmpeg",
@@ -406,16 +379,16 @@ class TimelapseManager:
             if clear_after:
                 await self.async_clear_snapshots(channel_key)
 
-            # Build /media/local/... path if stored under /media
             video_media_url = None
             out_str = str(out_mp4)
             if out_str.startswith("/media/"):
                 video_media_url = f"/media/local/{out_str[len('/media/'):]}"
 
-            await self.coordinator.async_send_notification(
-                title=f"🎬 AD5X Timelapse Ready ({ch.label})",
+            await self.coordinator.async_notify_event(
+                CONF_NOTIFY_TIMELAPSE_READY,
+                title=f"🎬 {self.coordinator.printer_name} Timelapse Ready ({ch.label})",
                 message=f"Compiled {frames} frames into {out_mp4.name}.",
-                tag=f"ad5x_timelapse_{channel_key}",
+                tag=f"flashforge_timelapse_{channel_key}_{self.coordinator.entry.entry_id}",
                 video=video_media_url,
                 click_url="/media-browser",
             )
@@ -428,7 +401,6 @@ class TimelapseManager:
             self.coordinator.async_update_listeners()
 
     def async_unload(self) -> None:
-        """Unsubscribe timers and listeners."""
         if self._unsub_timer:
             self._unsub_timer()
             self._unsub_timer = None

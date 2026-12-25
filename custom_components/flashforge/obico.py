@@ -18,6 +18,7 @@ from .const import (
     ACTION_OBICO_RESUME,
     ACTION_OBICO_SNOOZE,
     CONF_ENABLE_OBICO,
+    CONF_NOTIFY_OBICO_ALERT,
     CONF_OBICO_ADDON_SLUG,
     CONF_OBICO_CAMERA_ENTITY,
     CONF_OBICO_CONFIDENCE_SENSOR,
@@ -30,7 +31,7 @@ from .const import (
 )
 
 if TYPE_CHECKING:
-    from .coordinator import FlashForgeAD5XCoordinator
+    from .coordinator import FlashForgeCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -38,12 +39,7 @@ _LOGGER = logging.getLogger(__name__)
 class ObicoManager:
     """Manages optional Obico ML add-on start/stop, detection switch, and failure alerts."""
 
-    def __init__(
-        self,
-        hass: HomeAssistant,
-        coordinator: FlashForgeAD5XCoordinator,
-    ) -> None:
-        """Initialize Obico manager."""
+    def __init__(self, hass: HomeAssistant, coordinator: FlashForgeCoordinator) -> None:
         self.hass = hass
         self.coordinator = coordinator
         self._unsub_entities: Callable[[], None] | None = None
@@ -56,7 +52,6 @@ class ObicoManager:
 
     @property
     def enabled(self) -> bool:
-        """Return True if Obico ML integration module is enabled."""
         return bool(self.coordinator.get_conf(CONF_ENABLE_OBICO, False))
 
     @property
@@ -109,16 +104,11 @@ class ObicoManager:
         )
 
     async def async_setup(self) -> None:
-        """Register state and mobile action listeners for Obico ML."""
         self.async_unload()
         if not self.enabled:
             return
 
-        watched = [
-            e
-            for e in (self.error_binary_sensor, self.confidence_sensor)
-            if e
-        ]
+        watched = [e for e in (self.error_binary_sensor, self.confidence_sensor) if e]
         if watched:
             self._unsub_entities = async_track_state_change_event(
                 self.hass, watched, self._handle_detection_state_event
@@ -128,7 +118,6 @@ class ObicoManager:
             "mobile_app_notification_action", self._handle_notification_action
         )
 
-        # Align initial state with current printer status
         if self.coordinator.printer_online or (
             self.coordinator.power_manager.has_smart_plug
             and self.coordinator.power_manager.is_plug_on()
@@ -137,18 +126,16 @@ class ObicoManager:
 
     @callback
     def _handle_detection_state_event(self, _event: Event) -> None:
-        """Evaluate detection thresholds whenever error binary_sensor or confidence updates."""
         self.hass.async_create_task(self.async_evaluate_detection())
 
     @callback
     def _handle_notification_action(self, event: Event) -> None:
-        """Respond to actionable mobile push buttons (Pause, Resume, Cancel, Snooze)."""
         action = str(event.data.get("action") or "")
         entry_suffix = f"_{self.coordinator.entry.entry_id}"
         if action.endswith(entry_suffix):
             base_action = action[: -len(entry_suffix)]
         else:
-            base_action = action
+            return
 
         if base_action == ACTION_OBICO_PAUSE:
             self.hass.async_create_task(self.coordinator.api.async_job_control("pause"))
@@ -158,10 +145,8 @@ class ObicoManager:
             self.hass.async_create_task(self.coordinator.api.async_job_control("cancel"))
         elif base_action == ACTION_OBICO_SNOOZE:
             self._snoozed_until_monotonic = time.monotonic() + 600.0
-            _LOGGER.info("Obico ML alerts snoozed for 10 minutes by user action.")
 
     async def _async_set_supervisor_addon(self, start: bool) -> None:
-        """Start or stop the Obico ML Supervisor App (Add-on) to manage RAM usage."""
         slug = self.addon_slug
         if not slug or self._addon_requested_running is start:
             return
@@ -169,7 +154,6 @@ class ObicoManager:
         service_candidates = (
             ("app_start", "addon_start") if start else ("app_stop", "addon_stop")
         )
-        called = False
         for svc in service_candidates:
             if self.hass.services.has_service("hassio", svc):
                 try:
@@ -177,17 +161,10 @@ class ObicoManager:
                         "hassio", svc, {"addon": slug}, blocking=False
                     )
                     self._addon_requested_running = start
-                    called = True
-                    _LOGGER.info(
-                        "Requested Supervisor hassio.%s for Obico ML (%s)", svc, slug
-                    )
+                    _LOGGER.info("Requested Supervisor hassio.%s for Obico ML (%s)", svc, slug)
                     break
                 except Exception as err:  # noqa: BLE001
                     _LOGGER.warning("Failed calling hassio.%s(%s): %s", svc, slug, err)
-        if not called:
-            _LOGGER.debug(
-                "Supervisor hassio start/stop service not available in this HA installation."
-            )
 
     def _cancel_stop_timer(self) -> None:
         if self._unsub_stop_timer:
@@ -195,14 +172,12 @@ class ObicoManager:
             self._unsub_stop_timer = None
 
     async def async_on_printer_online(self) -> None:
-        """Ensure Obico ML App is started when printer turns on / comes online."""
         if not self.enabled:
             return
         self._cancel_stop_timer()
         await self._async_set_supervisor_addon(True)
 
     async def async_on_printer_offline(self, immediate: bool = False) -> None:
-        """Turn off Obico communication switch and stop Supervisor App to free RAM."""
         if not self.enabled:
             return
         await self.async_set_communication_switch(False)
@@ -210,8 +185,14 @@ class ObicoManager:
             return
 
         self._cancel_stop_timer()
-        delay = 5 if immediate else int(
-            self.coordinator.get_conf(CONF_OBICO_STOP_DELAY_SEC, DEFAULT_OBICO_STOP_DELAY_SEC)
+        delay = (
+            5
+            if immediate
+            else int(
+                self.coordinator.get_conf(
+                    CONF_OBICO_STOP_DELAY_SEC, DEFAULT_OBICO_STOP_DELAY_SEC
+                )
+            )
         )
 
         @callback
@@ -223,7 +204,6 @@ class ObicoManager:
         self._unsub_stop_timer = async_call_later(self.hass, float(delay), _stop_later)
 
     async def async_on_print_state_changed(self, is_printing: bool) -> None:
-        """Toggle Obico ML detection API switch on when printing and off when idle."""
         if not self.enabled:
             return
         if is_printing:
@@ -235,7 +215,6 @@ class ObicoManager:
     async def async_set_communication_switch(
         self, turn_on: bool, retry_until_ready: bool = False
     ) -> None:
-        """Toggle Obico ML communication switch, waiting for add-on boot if needed."""
         sw = self.switch_entity
         if not sw:
             return
@@ -263,7 +242,6 @@ class ObicoManager:
         self._switch_sync_task = self.hass.async_create_task(_sync())
 
     async def async_evaluate_detection(self) -> None:
-        """Check Obico binary sensor / confidence score and trigger pause & alert if needed."""
         if not self.enabled or not self.coordinator.is_printing:
             return
 
@@ -286,8 +264,11 @@ class ObicoManager:
             if cs and cs.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN, ""):
                 try:
                     raw_conf = float(cs.state)
-                    # Normalize 0.0-1.0 vs 0-100 scales
-                    confidence_val = raw_conf * 100.0 if 0.0 < raw_conf <= 1.0 and self.confidence_threshold > 1.0 else raw_conf
+                    confidence_val = (
+                        raw_conf * 100.0
+                        if 0.0 < raw_conf <= 1.0 and self.confidence_threshold > 1.0
+                        else raw_conf
+                    )
                 except ValueError:
                     pass
 
@@ -307,12 +288,8 @@ class ObicoManager:
             try:
                 await self.coordinator.api.async_job_control("pause")
                 paused_automatically = True
-                _LOGGER.warning(
-                    "Obico ML detected print failure (confidence=%s); print auto-paused.",
-                    confidence_val,
-                )
             except Exception as err:  # noqa: BLE001
-                _LOGGER.error("Failed to auto-pause AD5X on Obico alert: %s", err)
+                _LOGGER.error("Failed to auto-pause on Obico alert: %s", err)
 
         if not self.notify_on_alert:
             return
@@ -325,12 +302,12 @@ class ObicoManager:
                 img = await async_get_image(self.hass, self.camera_entity)
                 if img and img.content:
                     www_dir = Path(self.hass.config.path("www"))
-                    out_file = www_dir / f"ad5x_obico_{self.coordinator.entry.entry_id}.jpg"
+                    out_file = www_dir / f"flashforge_obico_{self.coordinator.entry.entry_id}.jpg"
                     await asyncio.to_thread(www_dir.mkdir, parents=True, exist_ok=True)
                     await asyncio.to_thread(out_file.write_bytes, img.content)
                     image_url = f"/local/{out_file.name}?t={int(time.time())}"
             except Exception as err:  # noqa: BLE001
-                _LOGGER.debug("Could not snapshot Obico annotated camera: %s", err)
+                _LOGGER.debug("Could not snapshot Obico camera: %s", err)
 
         conf_str = f" ({confidence_val:.0f}% confidence)" if confidence_val is not None else ""
         entry_suffix = f"_{self.coordinator.entry.entry_id}"
@@ -349,19 +326,23 @@ class ObicoManager:
         )
         msg = (
             f"Potential print failure detected on {self.coordinator.printer_name}{conf_str}. "
-            + ("The print has been paused automatically." if paused_automatically else "Review camera feed.")
+            + (
+                "The print has been paused automatically."
+                if paused_automatically
+                else "Review camera feed."
+            )
         )
 
-        await self.coordinator.async_send_notification(
+        await self.coordinator.async_notify_event(
+            CONF_NOTIFY_OBICO_ALERT,
             title=title,
             message=msg,
-            tag=f"ad5x_obico_{self.coordinator.entry.entry_id}",
+            tag=f"flashforge_obico_{self.coordinator.entry.entry_id}",
             image=image_url,
             actions=actions,
         )
 
     def async_unload(self) -> None:
-        """Remove all listeners and background tasks."""
         if self._unsub_entities:
             self._unsub_entities()
             self._unsub_entities = None

@@ -1,4 +1,4 @@
-"""Zero-dependency async UDP multicast/broadcast LAN discovery for FlashForge AD5X."""
+"""Zero-dependency async UDP multicast/broadcast LAN discovery for FlashForge printers."""
 
 from __future__ import annotations
 
@@ -11,20 +11,13 @@ from typing import Any
 
 from homeassistant.core import HomeAssistant
 
+from .const import MODEL_CAPABILITIES, PID_TO_MODEL, detect_model_from_info
+
 _LOGGER = logging.getLogger(__name__)
 
 MULTICAST_ADDRESS = "225.0.0.9"
-MODERN_PACKET_MIN_LEN = 276  # 0x114 bytes on AD5X / 5M / Creator 5 firmware
+MODERN_PACKET_MIN_LEN = 276  # 0x114 bytes on AD5X / 5M / 5M Pro / Creator 5
 DISCOVERY_PORTS = (8899, 19000, 48899)
-
-# Authoritative USB Product IDs reported at offset 0x88 in the 276-byte UDP response
-MODERN_PRODUCT_IDS: dict[int, str] = {
-    0x0026: "AD5X",
-    0x0023: "Adventurer 5M",
-    0x0024: "Adventurer 5M Pro",
-    0x0028: "Creator 5",
-    0x0029: "Creator 5 Pro",
-}
 
 
 @dataclass(slots=True)
@@ -34,14 +27,11 @@ class DiscoveredFlashForgePrinter:
     ip_address: str
     serial_number: str
     name: str
-    model: str
+    model_key: str
+    model_label: str
     http_port: int = 8898
     tcp_port: int = 8899
     product_id: int = 0
-
-    @property
-    def is_ad5x(self) -> bool:
-        return self.product_id == 0x0026 or "AD5X" in self.model.upper() or "AD5X" in self.name.upper()
 
 
 class _DiscoveryProtocol(asyncio.DatagramProtocol):
@@ -72,7 +62,6 @@ def parse_discovery_packet(
         )
         command_port = int.from_bytes(buffer[0x84:0x86], byteorder="big") or 8899
         product_id = int.from_bytes(buffer[0x88:0x8A], byteorder="big")
-        product_type = int.from_bytes(buffer[0x8C:0x8E], byteorder="big")
         event_port = int.from_bytes(buffer[0x8E:0x90], byteorder="big") or 8898
         serial_number = (
             buffer[0x92 : 0x92 + 128]
@@ -86,20 +75,18 @@ def parse_discovery_packet(
     if not serial_number:
         return None
 
-    if product_id in MODERN_PRODUCT_IDS:
-        model = MODERN_PRODUCT_IDS[product_id]
-    elif "AD5X" in name.upper():
-        model = "AD5X"
-    elif product_type == 0x5A02:
-        model = "Adventurer 5M Pro" if "PRO" in name.upper() else "Adventurer 5M"
-    else:
-        model = "FlashForge"
+    model_key = detect_model_from_info(
+        pid=product_id if product_id in PID_TO_MODEL else None,
+        name=name,
+    )
+    caps = MODEL_CAPABILITIES[model_key]
 
     return DiscoveredFlashForgePrinter(
         ip_address=ip_address,
         serial_number=serial_number,
-        name=name or model,
-        model=model,
+        name=name or caps.display_name,
+        model_key=model_key,
+        model_label=caps.display_name,
         http_port=event_port,
         tcp_port=command_port,
         product_id=product_id,
@@ -150,7 +137,7 @@ async def async_discover_printers(
     timeout: float = 1.8,
     idle_timeout: float = 0.45,
 ) -> list[DiscoveredFlashForgePrinter]:
-    """Broadcast UDP discovery packets on the LAN and return discovered modern FlashForge printers."""
+    """Broadcast UDP discovery packets on the LAN and return discovered FlashForge printers."""
     queue: asyncio.Queue[tuple[bytes, str]] = asyncio.Queue()
     loop = asyncio.get_running_loop()
     broadcasts = await _async_get_broadcast_addresses(hass)
@@ -162,7 +149,7 @@ async def async_discover_printers(
             allow_broadcast=True,
         )
     except OSError as err:
-        _LOGGER.debug("Could not open UDP socket for AD5X discovery: %s", err)
+        _LOGGER.debug("Could not open UDP socket for FlashForge discovery: %s", err)
         return []
 
     found: dict[str, DiscoveredFlashForgePrinter] = {}
@@ -170,12 +157,8 @@ async def async_discover_printers(
         raw_sock = transport.get_extra_info("socket")
         if raw_sock is not None:
             try:
-                membership = socket.inet_aton(MULTICAST_ADDRESS) + socket.inet_aton(
-                    "0.0.0.0"
-                )
-                raw_sock.setsockopt(
-                    socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, membership
-                )
+                membership = socket.inet_aton(MULTICAST_ADDRESS) + socket.inet_aton("0.0.0.0")
+                raw_sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, membership)
             except OSError:
                 pass
 
@@ -221,7 +204,4 @@ async def async_discover_printers(
     finally:
         transport.close()
 
-    return sorted(
-        found.values(),
-        key=lambda p: (0 if p.is_ad5x else 1, p.name.lower(), p.ip_address),
-    )
+    return sorted(found.values(), key=lambda p: (p.name.lower(), p.ip_address))

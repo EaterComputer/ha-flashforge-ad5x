@@ -1,15 +1,13 @@
 send_gcode:
-  name: Send Raw G-Code
-  description: Send a raw G-code or M-code command over TCP port 8899 and return the printer's response.
+  name: Send Raw G-Code Command
+  description: Send a raw G-code / M-code command over TCP port 8899 (AD5X / 5M / 5M Pro).
   fields:
     entry_id:
       name: Printer Config Entry ID
-      description: Optional config entry ID if you have multiple AD5X printers.
       selector:
         text:
     command:
       name: G-Code Command
-      description: Command to execute (e.g. M115, M105, G28).
       required: true
       example: "M115"
       selector:
@@ -28,62 +26,59 @@ jog:
       required: true
       selector:
         select:
-          options:
-            - "x"
-            - "y"
-            - "z"
+          options: ["x", "y", "z"]
     distance:
       name: Distance (mm)
       required: true
-      example: 10
+      default: 10
       selector:
         number:
           min: -220
           max: 220
-          step: 0.1
-          unit_of_measurement: mm
+          step: 1
 
 assign_spool:
-  name: Assign Spoolman Spool to IFS Slot
-  description: Assign a Spoolman spool to IFS Slot 1-4, push material/color to the AD5X, update Spoolman location, and optionally bind an NFC tag UID.
+  name: Assign Filament Spool to Slot
+  description: Assign a Spoolman or 3D Print Log spool to a printer slot, sync color/material to IFS, and optionally bind an ESPHome NFC UID.
   fields:
     entry_id:
       name: Printer Config Entry ID
       selector:
         text:
     slot:
-      name: IFS Slot
+      name: Slot Number
       required: true
+      default: 1
       selector:
         number:
           min: 1
           max: 4
           step: 1
     spool_id:
-      name: Spoolman Spool ID
+      name: Spool ID
       required: true
-      example: 12
       selector:
         number:
           min: 1
           max: 999999
+          step: 1
     nfc_uid:
-      name: NFC Tag Hardware UID (Optional)
-      description: Optional NFC UID to permanently bind to this spool in Spoolman (v0.27.0+ native tags).
+      name: Optional ESPHome NFC UID to Bind
       selector:
         text:
 
 unassign_spool:
-  name: Unassign Spoolman Spool from IFS Slot
-  description: Clear the Spoolman spool mapping for an IFS slot and restore the spool's previous Spoolman location.
+  name: Unassign Spool from Slot
+  description: Clear slot spool assignment and restore the spool's previous location in Spoolman.
   fields:
     entry_id:
       name: Printer Config Entry ID
       selector:
         text:
     slot:
-      name: IFS Slot
+      name: Slot Number
       required: true
+      default: 1
       selector:
         number:
           min: 1
@@ -92,7 +87,7 @@ unassign_spool:
 
 configure_ifs_slot:
   name: Configure IFS Slot Material & Color
-  description: Directly set the material name and hex color on an AD5X IFS slot without Spoolman.
+  description: Push material type and RGB hex color directly to an AD5X IFS slot.
   fields:
     entry_id:
       name: Printer Config Entry ID
@@ -101,6 +96,7 @@ configure_ifs_slot:
     slot:
       name: IFS Slot
       required: true
+      default: 1
       selector:
         number:
           min: 1
@@ -115,13 +111,13 @@ configure_ifs_slot:
     color:
       name: Hex Color
       required: true
-      example: "#45A8F9"
+      example: "#F72224"
       selector:
         text:
 
 ifs_load_unload:
-  name: IFS Load / Unload Filament
-  description: Command the AD5X IFS station to load or unload filament for a specific slot.
+  name: Load or Unload IFS Slot
+  description: Trigger physical filament load or unload on an AD5X IFS slot.
   fields:
     entry_id:
       name: Printer Config Entry ID
@@ -130,6 +126,7 @@ ifs_load_unload:
     slot:
       name: IFS Slot
       required: true
+      default: 1
       selector:
         number:
           min: 1
@@ -141,13 +138,11 @@ ifs_load_unload:
       default: "load"
       selector:
         select:
-          options:
-            - "load"
-            - "unload"
+          options: ["load", "unload"]
 
 start_print:
   name: Start Print Job
-  description: Start printing a G-code/3MF file stored on the printer with single or multi-color IFS tool mappings.
+  description: Start printing a stored file with automatic or explicit multi-color IFS tool mappings.
   fields:
     entry_id:
       name: Printer Config Entry ID
@@ -155,11 +150,10 @@ start_print:
         text:
     filename:
       name: File Name
-      description: File on the printer (defaults to currently selected file if omitted).
       selector:
         text:
     slot:
-      name: Default IFS Slot
+      name: Default Slot
       default: 1
       selector:
         number:
@@ -168,7 +162,7 @@ start_print:
           step: 1
     tool_mappings:
       name: Multi-Color Tool Mappings
-      description: 'Optional dictionary mapping slicer toolId (0, 1, 2, 3) to physical IFS slot (1-4), e.g. {"0": 1, "1": 3}.'
+      description: 'Optional dict mapping toolId to IFS slot, e.g. {"0": 1, "1": 3}.'
       selector:
         object:
     leveling_before_print:
@@ -186,7 +180,7 @@ start_print:
 
 upload_file:
   name: Upload Local G-Code / 3MF File
-  description: Upload a local .gcode or .3mf file to the printer and optionally start printing immediately.
+  description: Upload a local .gcode or .3mf file to the printer and optionally start printing.
   fields:
     entry_id:
       name: Printer Config Entry ID
@@ -195,11 +189,10 @@ upload_file:
     file_path:
       name: Local File Path
       required: true
-      example: "/config/www/gcode/benchy.3mf"
       selector:
         text:
     slot:
-      name: IFS Slot
+      name: Default Slot
       default: 1
       selector:
         number:
@@ -225,7 +218,7 @@ upload_file:
 
 rename_printer:
   name: Rename Printer
-  description: Update the AD5X printer's display name on the network.
+  description: Update the printer's display name on the local network.
   fields:
     entry_id:
       name: Printer Config Entry ID
@@ -239,7 +232,7 @@ rename_printer:
 
 check_firmware:
   name: Check Firmware Updates
-  description: Query FlashForge OTA servers for Software, Control, Kernel, or Library updates.
+  description: Query FlashForge OTA servers for updates matching your printer model.
   fields:
     entry_id:
       name: Printer Config Entry ID
@@ -252,14 +245,14 @@ check_firmware:
 
 download_firmware:
   name: Download Firmware Update Package
-  description: Download a firmware archive from FlashForge OTA servers into /config/www/ff_updates/.
+  description: Download a firmware archive into /config/www/ff_updates/.
   fields:
     entry_id:
       name: Printer Config Entry ID
       selector:
         text:
     url:
-      name: Package Download URL
+      name: Download URL
       required: true
       selector:
         text:
@@ -267,3 +260,30 @@ download_firmware:
       name: Save Filename
       selector:
         text:
+
+schedule_cooldown_power_off:
+  name: Schedule Power-Off When Cooled
+  description: Immediately schedule smart plug shutoff once the nozzle drops below cooldown temp (or after active print finishes + cools).
+  fields:
+    entry_id:
+      name: Printer Config Entry ID
+      selector:
+        text:
+
+check_filament_sufficiency:
+  name: Check Filament Sufficiency
+  description: Verify if loaded spools (plus matching same-color/material backup spools) have enough filament to finish the print.
+  fields:
+    entry_id:
+      name: Printer Config Entry ID
+      selector:
+        text:
+    filename:
+      name: Optional File Name
+      selector:
+        text:
+    notify:
+      name: Send Notification if Short
+      default: false
+      selector:
+        boolean:

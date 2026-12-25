@@ -1,4 +1,4 @@
-"""Select platform for FlashForge AD5X Spoolman slot assignment, G-code files, jog step, and timelapse modes."""
+"""Select platform for FlashForge filament slots, G-code files, jog step, and timelapse modes."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN, TIMELAPSE_DISABLED, TIMELAPSE_MODES
-from .coordinator import FlashForgeAD5XCoordinator
+from .coordinator import FlashForgeCoordinator
 
 _SPOOL_ID_RE = re.compile(r"^#(\d+)\b")
 _UNASSIGNED = "Unassigned"
@@ -21,7 +21,6 @@ _JOG_OPTIONS = ["1 mm", "10 mm", "50 mm", "100 mm"]
 
 
 def _format_spool_option(spool: dict[str, Any]) -> str:
-    """Format a Spoolman spool summary into a human-friendly dropdown option."""
     sid = spool.get("id")
     vendor = spool.get("vendor") or "Generic"
     material = spool.get("material") or "PLA"
@@ -32,17 +31,19 @@ def _format_spool_option(spool: dict[str, Any]) -> str:
     return f"#{sid} — {vendor} {material}{name_str}{weight_str}"
 
 
-class AD5XSlotSpoolSelect(CoordinatorEntity[FlashForgeAD5XCoordinator], SelectEntity):
-    """Dropdown selector mapping an IFS slot (1-4) to a Spoolman spool."""
-
+class FlashForgeSlotSpoolSelect(CoordinatorEntity[FlashForgeCoordinator], SelectEntity):
     _attr_has_entity_name = True
     _attr_icon = "mdi:spool"
 
-    def __init__(self, coordinator: FlashForgeAD5XCoordinator, slot_id: int) -> None:
+    def __init__(self, coordinator: FlashForgeCoordinator, slot_id: int) -> None:
         super().__init__(coordinator)
         self.slot_id = slot_id
         self._key = f"ifs_slot_{slot_id}_spool"
-        self._attr_name = f"IFS Slot {slot_id} Spoolman Spool"
+        self._attr_name = (
+            f"IFS Slot {slot_id} Spool"
+            if coordinator.capabilities.has_ifs
+            else (f"Tool {slot_id} Spool" if coordinator.capabilities.slot_count > 1 else "Active Filament Spool")
+        )
         self._attr_unique_id = f"{coordinator.entry.entry_id}_{self._key}"
         self._attr_device_info = coordinator.device_info
 
@@ -80,27 +81,24 @@ class AD5XSlotSpoolSelect(CoordinatorEntity[FlashForgeAD5XCoordinator], SelectEn
             return
         match = _SPOOL_ID_RE.match(option.strip())
         if match:
-            spool_id = int(match.group(1))
-            await self.coordinator.async_assign_spool_to_slot(self.slot_id, spool_id)
+            await self.coordinator.async_assign_spool_to_slot(self.slot_id, int(match.group(1)))
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         return {
-            "ad5x_entry_id": self.coordinator.entry.entry_id,
-            "ad5x_key": self._key,
+            "ff_entry_id": self.coordinator.entry.entry_id,
+            "ff_key": self._key,
             "slot": self.slot_id,
             "assigned_spool_id": self.coordinator.get_assigned_spool_id(self.slot_id),
         }
 
 
-class AD5XGcodeFileSelect(CoordinatorEntity[FlashForgeAD5XCoordinator], SelectEntity):
-    """Dropdown selector for stored G-code / 3MF files on the printer."""
-
+class FlashForgeGcodeFileSelect(CoordinatorEntity[FlashForgeCoordinator], SelectEntity):
     _attr_has_entity_name = True
     _attr_name = "Selected Print File"
     _attr_icon = "mdi:file-cad-box"
 
-    def __init__(self, coordinator: FlashForgeAD5XCoordinator) -> None:
+    def __init__(self, coordinator: FlashForgeCoordinator) -> None:
         super().__init__(coordinator)
         self._attr_unique_id = f"{coordinator.entry.entry_id}_selected_gcode_file"
         self._attr_device_info = coordinator.device_info
@@ -115,9 +113,7 @@ class AD5XGcodeFileSelect(CoordinatorEntity[FlashForgeAD5XCoordinator], SelectEn
     @property
     def current_option(self) -> str:
         opts = self.options
-        if self.coordinator.selected_file in opts:
-            return self.coordinator.selected_file
-        return opts[0]
+        return self.coordinator.selected_file if self.coordinator.selected_file in opts else opts[0]
 
     async def async_select_option(self, option: str) -> None:
         if option == _NO_FILES:
@@ -129,21 +125,19 @@ class AD5XGcodeFileSelect(CoordinatorEntity[FlashForgeAD5XCoordinator], SelectEn
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         return {
-            "ad5x_entry_id": self.coordinator.entry.entry_id,
-            "ad5x_key": "selected_gcode_file",
+            "ff_entry_id": self.coordinator.entry.entry_id,
+            "ff_key": "selected_gcode_file",
             "file_count": len(self.coordinator.gcode_files),
         }
 
 
-class AD5XJogStepSelect(CoordinatorEntity[FlashForgeAD5XCoordinator], SelectEntity):
-    """Selects step distance (1, 10, 50, 100 mm) for manual XYZ jogging."""
-
+class FlashForgeJogStepSelect(CoordinatorEntity[FlashForgeCoordinator], SelectEntity):
     _attr_has_entity_name = True
     _attr_name = "Jog Step Distance"
     _attr_icon = "mdi:ruler"
     _attr_options = _JOG_OPTIONS
 
-    def __init__(self, coordinator: FlashForgeAD5XCoordinator) -> None:
+    def __init__(self, coordinator: FlashForgeCoordinator) -> None:
         super().__init__(coordinator)
         self._attr_unique_id = f"{coordinator.entry.entry_id}_jog_step"
         self._attr_device_info = coordinator.device_info
@@ -163,22 +157,18 @@ class AD5XJogStepSelect(CoordinatorEntity[FlashForgeAD5XCoordinator], SelectEnti
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         return {
-            "ad5x_entry_id": self.coordinator.entry.entry_id,
-            "ad5x_key": "jog_step",
+            "ff_entry_id": self.coordinator.entry.entry_id,
+            "ff_key": "jog_step",
             "step_mm": self.coordinator.jog_step_mm,
         }
 
 
-class AD5XTimelapseModeSelect(
-    CoordinatorEntity[FlashForgeAD5XCoordinator], SelectEntity
-):
-    """Selects capture mode (Disabled, By Layer, 15s, 30s, 60s) for a timelapse channel."""
-
+class FlashForgeTimelapseModeSelect(CoordinatorEntity[FlashForgeCoordinator], SelectEntity):
     _attr_has_entity_name = True
     _attr_icon = "mdi:camera-timer"
     _attr_options = TIMELAPSE_MODES
 
-    def __init__(self, coordinator: FlashForgeAD5XCoordinator, channel_key: str) -> None:
+    def __init__(self, coordinator: FlashForgeCoordinator, channel_key: str) -> None:
         super().__init__(coordinator)
         self.channel_key = channel_key
         ch = coordinator.timelapse_manager.channels[channel_key]
@@ -199,30 +189,27 @@ class AD5XTimelapseModeSelect(
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         return {
-            "ad5x_entry_id": self.coordinator.entry.entry_id,
-            "ad5x_key": self._key,
+            "ff_entry_id": self.coordinator.entry.entry_id,
+            "ff_key": self._key,
             "channel": self.channel_key,
         }
 
 
 async def async_setup_entry(
-    hass: HomeAssistant,
-    entry: ConfigEntry,
-    async_add_entities: AddEntitiesCallback,
+    hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
-    """Set up AD5X select entities based on enabled modules."""
-    coordinator: FlashForgeAD5XCoordinator = hass.data[DOMAIN][entry.entry_id]
-    entities: list[SelectEntity] = [AD5XJogStepSelect(coordinator)]
+    coordinator: FlashForgeCoordinator = hass.data[DOMAIN][entry.entry_id]
+    entities: list[SelectEntity] = [FlashForgeJogStepSelect(coordinator)]
 
     if coordinator.spoolman_enabled:
-        for slot_id in (1, 2, 3, 4):
-            entities.append(AD5XSlotSpoolSelect(coordinator, slot_id))
+        for slot_id in coordinator.slot_ids:
+            entities.append(FlashForgeSlotSpoolSelect(coordinator, slot_id))
 
     if coordinator.files_enabled:
-        entities.append(AD5XGcodeFileSelect(coordinator))
+        entities.append(FlashForgeGcodeFileSelect(coordinator))
 
     if coordinator.timelapse_manager.enabled:
         for ch_key in coordinator.timelapse_manager.channels:
-            entities.append(AD5XTimelapseModeSelect(coordinator, ch_key))
+            entities.append(FlashForgeTimelapseModeSelect(coordinator, ch_key))
 
     async_add_entities(entities)

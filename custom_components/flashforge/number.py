@@ -1,4 +1,4 @@
-"""Number platform for FlashForge AD5X temperatures, print overrides, cooldown, Spoolman purge, and Obico thresholds."""
+"""Number platform for FlashForge temperatures, print overrides, cooldown, recording retention, purge, and Obico."""
 
 from __future__ import annotations
 
@@ -13,81 +13,68 @@ from homeassistant.components.number import (
     NumberMode,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import (
-    PERCENTAGE,
-    UnitOfLength,
-    UnitOfTemperature,
-    UnitOfTime,
-)
+from homeassistant.const import PERCENTAGE, UnitOfLength, UnitOfTemperature, UnitOfTime
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
-from .coordinator import FlashForgeAD5XCoordinator
+from .coordinator import FlashForgeCoordinator
 
 
-def _detail(coord: FlashForgeAD5XCoordinator) -> dict[str, Any]:
+def _detail(coord: FlashForgeCoordinator) -> dict[str, Any]:
     return (coord.data or {}).get("detail") or {}
 
 
-def _cur_print_params(coord: FlashForgeAD5XCoordinator) -> tuple[float, int, int]:
-    """Return current (z_offset, speed_pct, cooling_fan_pct) from `/detail`."""
+def _cur_print_params(coord: FlashForgeCoordinator) -> tuple[float, int, int]:
     d = _detail(coord)
-    z_off = round(float(d.get("zAxisCompensation") or 0.0), 3)
-    speed = int(float(d.get("printSpeedAdjust") or 100))
-    fan = int(float(d.get("coolingFanSpeed") or 0))
-    return z_off, speed, fan
+    return (
+        round(float(d.get("zAxisCompensation") or 0.0), 3),
+        int(float(d.get("printSpeedAdjust") or 100)),
+        int(float(d.get("coolingFanSpeed") or 0)),
+    )
 
 
-async def _set_extruder_target(c: FlashForgeAD5XCoordinator, val: float) -> None:
+async def _set_extruder_target(c: FlashForgeCoordinator, val: float) -> None:
     c.manual_extruder_target = int(round(val))
     await c.api.async_set_extruder_temp(int(round(val)))
     await c.async_request_refresh()
 
 
-async def _set_bed_target(c: FlashForgeAD5XCoordinator, val: float) -> None:
+async def _set_bed_target(c: FlashForgeCoordinator, val: float) -> None:
     c.manual_bed_target = int(round(val))
     await c.api.async_set_bed_temp(int(round(val)))
     await c.async_request_refresh()
 
 
-async def _set_speed_pct(c: FlashForgeAD5XCoordinator, val: float) -> None:
+async def _set_speed_pct(c: FlashForgeCoordinator, val: float) -> None:
     z_off, _speed, fan = _cur_print_params(c)
-    await c.api.async_set_print_params(
-        z_offset=z_off, speed_pct=int(round(val)), cooling_fan_pct=fan
-    )
+    await c.api.async_set_print_params(z_offset=z_off, speed_pct=int(round(val)), cooling_fan_pct=fan)
     await c.async_request_refresh()
 
 
-async def _set_fan_pct(c: FlashForgeAD5XCoordinator, val: float) -> None:
+async def _set_fan_pct(c: FlashForgeCoordinator, val: float) -> None:
     z_off, speed, _fan = _cur_print_params(c)
-    await c.api.async_set_print_params(
-        z_offset=z_off, speed_pct=speed, cooling_fan_pct=int(round(val))
-    )
+    await c.api.async_set_print_params(z_offset=z_off, speed_pct=speed, cooling_fan_pct=int(round(val)))
     await c.async_request_refresh()
 
 
-async def _set_z_offset(c: FlashForgeAD5XCoordinator, val: float) -> None:
+async def _set_z_offset(c: FlashForgeCoordinator, val: float) -> None:
     _z_off, speed, fan = _cur_print_params(c)
-    await c.api.async_set_print_params(
-        z_offset=round(float(val), 3), speed_pct=speed, cooling_fan_pct=fan
-    )
+    await c.api.async_set_print_params(z_offset=round(float(val), 3), speed_pct=speed, cooling_fan_pct=fan)
     await c.async_request_refresh()
 
 
 @dataclass(frozen=True, kw_only=True)
-class AD5XNumberDescription(NumberEntityDescription):
-    """Describes a FlashForge AD5X number control entity."""
-
-    value_fn: Callable[[FlashForgeAD5XCoordinator], float | None]
-    set_fn: Callable[[FlashForgeAD5XCoordinator, float], Awaitable[None]]
+class FlashForgeNumberDescription(NumberEntityDescription):
+    value_fn: Callable[[FlashForgeCoordinator], float | None]
+    set_fn: Callable[[FlashForgeCoordinator, float], Awaitable[None]]
     require_online: bool = True
-    enabled_fn: Callable[[FlashForgeAD5XCoordinator], bool] = lambda _c: True
+    enabled_fn: Callable[[FlashForgeCoordinator], bool] = lambda _c: True
 
 
-NUMBERS: tuple[AD5XNumberDescription, ...] = (
-    AD5XNumberDescription(
+NUMBERS: tuple[FlashForgeNumberDescription, ...] = (
+    FlashForgeNumberDescription(
         key="target_extruder_temp",
         name="Target Extruder Temperature",
         icon="mdi:printer-3d-nozzle-heat",
@@ -97,14 +84,10 @@ NUMBERS: tuple[AD5XNumberDescription, ...] = (
         native_step=1,
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
         mode=NumberMode.BOX,
-        value_fn=lambda c: (
-            round(float(_detail(c).get("rightTargetTemp") or 0.0), 0)
-            if c.printer_online
-            else None
-        ),
+        value_fn=lambda c: round(float(_detail(c).get("rightTargetTemp") or 0.0), 0) if c.printer_online else None,
         set_fn=_set_extruder_target,
     ),
-    AD5XNumberDescription(
+    FlashForgeNumberDescription(
         key="target_bed_temp",
         name="Target Bed Temperature",
         icon="mdi:radiator",
@@ -114,14 +97,10 @@ NUMBERS: tuple[AD5XNumberDescription, ...] = (
         native_step=1,
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
         mode=NumberMode.BOX,
-        value_fn=lambda c: (
-            round(float(_detail(c).get("platTargetTemp") or 0.0), 0)
-            if c.printer_online
-            else None
-        ),
+        value_fn=lambda c: round(float(_detail(c).get("platTargetTemp") or 0.0), 0) if c.printer_online else None,
         set_fn=_set_bed_target,
     ),
-    AD5XNumberDescription(
+    FlashForgeNumberDescription(
         key="print_speed_pct",
         name="Print Speed Override",
         icon="mdi:speedometer",
@@ -130,14 +109,10 @@ NUMBERS: tuple[AD5XNumberDescription, ...] = (
         native_step=5,
         native_unit_of_measurement=PERCENTAGE,
         mode=NumberMode.SLIDER,
-        value_fn=lambda c: (
-            float(int(float(_detail(c).get("printSpeedAdjust") or 100)))
-            if c.printer_online
-            else None
-        ),
+        value_fn=lambda c: float(int(float(_detail(c).get("printSpeedAdjust") or 100))) if c.printer_online else None,
         set_fn=_set_speed_pct,
     ),
-    AD5XNumberDescription(
+    FlashForgeNumberDescription(
         key="cooling_fan_pct",
         name="Part Cooling Fan",
         icon="mdi:fan",
@@ -146,14 +121,10 @@ NUMBERS: tuple[AD5XNumberDescription, ...] = (
         native_step=5,
         native_unit_of_measurement=PERCENTAGE,
         mode=NumberMode.SLIDER,
-        value_fn=lambda c: (
-            float(int(float(_detail(c).get("coolingFanSpeed") or 0)))
-            if c.printer_online
-            else None
-        ),
+        value_fn=lambda c: float(int(float(_detail(c).get("coolingFanSpeed") or 0))) if c.printer_online else None,
         set_fn=_set_fan_pct,
     ),
-    AD5XNumberDescription(
+    FlashForgeNumberDescription(
         key="z_offset",
         name="Z-Offset Compensation",
         icon="mdi:arrow-expand-vertical",
@@ -162,14 +133,10 @@ NUMBERS: tuple[AD5XNumberDescription, ...] = (
         native_step=0.005,
         native_unit_of_measurement=UnitOfLength.MILLIMETERS,
         mode=NumberMode.BOX,
-        value_fn=lambda c: (
-            round(float(_detail(c).get("zAxisCompensation") or 0.0), 3)
-            if c.printer_online
-            else None
-        ),
+        value_fn=lambda c: round(float(_detail(c).get("zAxisCompensation") or 0.0), 3) if c.printer_online else None,
         set_fn=_set_z_offset,
     ),
-    AD5XNumberDescription(
+    FlashForgeNumberDescription(
         key="cooldown_temp",
         name="Cooldown Power-Off Threshold",
         icon="mdi:thermometer-chevron-down",
@@ -184,7 +151,21 @@ NUMBERS: tuple[AD5XNumberDescription, ...] = (
         set_fn=lambda c, v: c.power_manager.async_set_cooldown_temp(v),
         enabled_fn=lambda c: c.power_manager.has_smart_plug,
     ),
-    AD5XNumberDescription(
+    FlashForgeNumberDescription(
+        key="recording_retention_days",
+        name="Print Recording Retention",
+        icon="mdi:calendar-clock",
+        native_min_value=1,
+        native_max_value=60,
+        native_step=1,
+        native_unit_of_measurement=UnitOfTime.DAYS,
+        mode=NumberMode.BOX,
+        require_online=False,
+        value_fn=lambda c: float(c.recorder_manager.retention_days),
+        set_fn=lambda c, v: c.async_update_persistent_state({"recording_retention_days": int(round(v))}),
+        enabled_fn=lambda c: c.recorder_manager.enabled,
+    ),
+    FlashForgeNumberDescription(
         key="purge_mm_per_swap",
         name="IFS Purge Waste per Swap",
         icon="mdi:printer-3d-nozzle-alert-outline",
@@ -195,12 +176,10 @@ NUMBERS: tuple[AD5XNumberDescription, ...] = (
         mode=NumberMode.BOX,
         require_online=False,
         value_fn=lambda c: round(c.purge_mm_per_swap, 0),
-        set_fn=lambda c, v: c.async_update_persistent_state(
-            {"purge_mm_per_swap": round(float(v), 1)}
-        ),
-        enabled_fn=lambda c: c.spoolman_enabled,
+        set_fn=lambda c, v: c.async_update_persistent_state({"purge_mm_per_swap": round(float(v), 1)}),
+        enabled_fn=lambda c: c.spoolman_enabled and c.capabilities.has_ifs,
     ),
-    AD5XNumberDescription(
+    FlashForgeNumberDescription(
         key="obico_confidence_threshold",
         name="Obico Alert Confidence Threshold",
         icon="mdi:shield-alert-outline",
@@ -211,12 +190,10 @@ NUMBERS: tuple[AD5XNumberDescription, ...] = (
         mode=NumberMode.SLIDER,
         require_online=False,
         value_fn=lambda c: round(c.obico_manager.confidence_threshold, 0),
-        set_fn=lambda c, v: c.async_update_persistent_state(
-            {"obico_confidence_threshold": float(v)}
-        ),
+        set_fn=lambda c, v: c.async_update_persistent_state({"obico_confidence_threshold": float(v)}),
         enabled_fn=lambda c: c.obico_manager.enabled,
     ),
-    AD5XNumberDescription(
+    FlashForgeNumberDescription(
         key="obico_cooldown_min",
         name="Obico Alert Cooldown",
         icon="mdi:timer-sand",
@@ -227,22 +204,18 @@ NUMBERS: tuple[AD5XNumberDescription, ...] = (
         mode=NumberMode.SLIDER,
         require_online=False,
         value_fn=lambda c: round(c.obico_manager.cooldown_minutes, 0),
-        set_fn=lambda c, v: c.async_update_persistent_state(
-            {"obico_cooldown_min": float(v)}
-        ),
+        set_fn=lambda c, v: c.async_update_persistent_state({"obico_cooldown_min": float(v)}),
         enabled_fn=lambda c: c.obico_manager.enabled,
     ),
 )
 
 
-class AD5XNumberEntity(CoordinatorEntity[FlashForgeAD5XCoordinator], NumberEntity):
-    """Number entity for FlashForge AD5X live parameters and module thresholds."""
-
-    entity_description: AD5XNumberDescription
+class FlashForgeNumberEntity(CoordinatorEntity[FlashForgeCoordinator], NumberEntity):
+    entity_description: FlashForgeNumberDescription
     _attr_has_entity_name = True
 
     def __init__(
-        self, coordinator: FlashForgeAD5XCoordinator, description: AD5XNumberDescription
+        self, coordinator: FlashForgeCoordinator, description: FlashForgeNumberDescription
     ) -> None:
         super().__init__(coordinator)
         self.entity_description = description
@@ -265,21 +238,18 @@ class AD5XNumberEntity(CoordinatorEntity[FlashForgeAD5XCoordinator], NumberEntit
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         return {
-            "ad5x_entry_id": self.coordinator.entry.entry_id,
-            "ad5x_key": self.entity_description.key,
+            "ff_entry_id": self.coordinator.entry.entry_id,
+            "ff_key": self.entity_description.key,
         }
 
 
 async def async_setup_entry(
-    hass: HomeAssistant,
-    entry: ConfigEntry,
-    async_add_entities: AddEntitiesCallback,
+    hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
-    """Set up AD5X number entities based on enabled modules."""
-    coordinator: FlashForgeAD5XCoordinator = hass.data[DOMAIN][entry.entry_id]
+    coordinator: FlashForgeCoordinator = hass.data[DOMAIN][entry.entry_id]
     async_add_entities(
         [
-            AD5XNumberEntity(coordinator, desc)
+            FlashForgeNumberEntity(coordinator, desc)
             for desc in NUMBERS
             if desc.enabled_fn(coordinator)
         ]

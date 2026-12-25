@@ -1,4 +1,4 @@
-"""Smart plug monitoring, thermal safety interlock, and auto-cooldown shutdown manager."""
+"""Smart plug power management, cooldown scheduling, and ONVIF camera auto-reload on power-on."""
 
 from __future__ import annotations
 
@@ -9,46 +9,50 @@ from typing import TYPE_CHECKING, Callable
 from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 
-from .const import CONF_COOLDOWN_TEMP, CONF_SMART_PLUG_ENTITY, DEFAULT_COOLDOWN_TEMP
+from .const import (
+    CONF_COOLDOWN_TEMP,
+    CONF_EXTERNAL_CAMERA_ENTITY,
+    CONF_EXTERNAL_CAMERA_REMOTE_ENTITY,
+    CONF_NOTIFY_AUTO_POWER_OFF,
+    CONF_RELOAD_CAMERA_DELAY_SEC,
+    CONF_RELOAD_CAMERA_ON_POWER,
+    CONF_SMART_PLUG_ENTITY,
+    DEFAULT_COOLDOWN_TEMP,
+    DEFAULT_RELOAD_CAMERA_DELAY_SEC,
+)
 
 if TYPE_CHECKING:
-    from .coordinator import FlashForgeAD5XCoordinator
+    from .coordinator import FlashForgeCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
 
 class SmartPlugPowerManager:
-    """Manages an optional smart plug switch with print & thermal interlocks."""
+    """Manages optional smart plug interlocks, scheduled cooldown power-off, and camera reload."""
 
-    def __init__(
-        self,
-        hass: HomeAssistant,
-        coordinator: FlashForgeAD5XCoordinator,
-    ) -> None:
-        """Initialize the power manager."""
+    def __init__(self, hass: HomeAssistant, coordinator: FlashForgeCoordinator) -> None:
         self.hass = hass
         self.coordinator = coordinator
         self._unsub_state: Callable[[], None] | None = None
         self._unsub_boot_polls: list[Callable[[], None]] = []
+        self._unsub_cam_reload: Callable[[], None] | None = None
         self._cooldown_task: asyncio.Task[None] | None = None
         self.waiting_for_cooldown: bool = False
 
     @property
     def smart_plug_entity(self) -> str | None:
-        """Return configured smart plug switch entity_id if any."""
         val = self.coordinator.get_conf(CONF_SMART_PLUG_ENTITY)
         return str(val).strip() if val else None
 
     @property
     def has_smart_plug(self) -> bool:
-        """Return True if a smart plug entity is configured."""
         return bool(self.smart_plug_entity)
 
     @property
     def cooldown_temp(self) -> float:
-        """Return target nozzle cooldown threshold in °C."""
         stored = self.coordinator.persistent_state.get("cooldown_temp")
         if stored is not None:
             return float(stored)
@@ -56,11 +60,24 @@ class SmartPlugPowerManager:
 
     @property
     def auto_power_off_enabled(self) -> bool:
-        """Return True if Auto Power-Off After Print & Cooldown is armed."""
         return bool(self.coordinator.persistent_state.get("auto_power_off", False))
 
+    @property
+    def reload_camera_on_power(self) -> bool:
+        return bool(self.coordinator.get_conf(CONF_RELOAD_CAMERA_ON_POWER, False))
+
+    @property
+    def reload_camera_delay_sec(self) -> int:
+        return max(
+            5,
+            int(
+                self.coordinator.get_conf(
+                    CONF_RELOAD_CAMERA_DELAY_SEC, DEFAULT_RELOAD_CAMERA_DELAY_SEC
+                )
+            ),
+        )
+
     def is_plug_off(self) -> bool:
-        """Return True ONLY if a smart plug is configured and explicitly in 'off' state."""
         entity_id = self.smart_plug_entity
         if not entity_id:
             return False
@@ -70,7 +87,6 @@ class SmartPlugPowerManager:
         return state.state == STATE_OFF
 
     def is_plug_on(self) -> bool:
-        """Return True if plug is on or if no plug is configured."""
         entity_id = self.smart_plug_entity
         if not entity_id:
             return True
@@ -78,7 +94,6 @@ class SmartPlugPowerManager:
         return state is not None and state.state == STATE_ON
 
     async def async_setup(self) -> None:
-        """Subscribe to smart plug state changes if configured."""
         self.async_unload()
         entity_id = self.smart_plug_entity
         if not entity_id:
@@ -97,6 +112,7 @@ class SmartPlugPowerManager:
 
             if new_val == STATE_OFF:
                 self._cancel_boot_polls()
+                self._cancel_camera_reload()
                 self._cancel_cooldown_task()
                 self.hass.async_create_task(
                     self.coordinator.async_on_plug_power_changed(False)
@@ -106,13 +122,69 @@ class SmartPlugPowerManager:
                     self.coordinator.async_on_plug_power_changed(True)
                 )
                 self._schedule_boot_polls()
+                self.schedule_camera_integration_reload()
 
         self._unsub_state = async_track_state_change_event(
             self.hass, [entity_id], _handle_plug_change
         )
 
+    def schedule_camera_integration_reload(self) -> None:
+        """Schedule reloading the external camera integration (e.g. ONVIF) after printer power-on."""
+        if not self.reload_camera_on_power:
+            return
+        cam_entities = [
+            str(self.coordinator.get_conf(k, "") or "").strip()
+            for k in (CONF_EXTERNAL_CAMERA_ENTITY, CONF_EXTERNAL_CAMERA_REMOTE_ENTITY)
+        ]
+        cam_entities = [e for e in cam_entities if e]
+        if not cam_entities:
+            return
+
+        self._cancel_camera_reload()
+        delay = float(self.reload_camera_delay_sec)
+
+        @callback
+        def _trigger_reload(_now: object) -> None:
+            self._unsub_cam_reload = None
+            self.hass.async_create_task(self._async_reload_camera_entries(cam_entities))
+
+        _LOGGER.debug(
+            "Scheduled camera integration reload for %s in %.0fs after printer power-on.",
+            cam_entities,
+            delay,
+        )
+        self._unsub_cam_reload = async_call_later(self.hass, delay, _trigger_reload)
+
+    async def _async_reload_camera_entries(self, camera_entities: list[str]) -> None:
+        """Reload unique ConfigEntries owning the configured external camera entities."""
+        try:
+            ent_reg = er.async_get(self.hass)
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("Entity registry unavailable for camera reload: %s", err)
+            return
+
+        entry_ids: set[str] = set()
+        for eid in camera_entities:
+            ent = ent_reg.async_get(eid)
+            if ent and ent.config_entry_id:
+                entry_ids.add(ent.config_entry_id)
+
+        for cid in entry_ids:
+            try:
+                _LOGGER.info(
+                    "Reloading external camera integration config entry %s after printer power-on.",
+                    cid,
+                )
+                await self.hass.config_entries.async_reload(cid)
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.warning("Failed reloading camera config entry %s: %s", cid, err)
+
+    def _cancel_camera_reload(self) -> None:
+        if self._unsub_cam_reload:
+            self._unsub_cam_reload()
+            self._unsub_cam_reload = None
+
     def _schedule_boot_polls(self) -> None:
-        """Schedule staggered refreshes while the AD5X Linux board boots after power-on."""
         self._cancel_boot_polls()
         for delay in (4.0, 12.0, 25.0, 40.0):
 
@@ -134,19 +206,16 @@ class SmartPlugPowerManager:
         self.waiting_for_cooldown = False
 
     async def async_set_auto_power_off(self, enabled: bool) -> None:
-        """Enable or disable Auto Power-Off After Print & Cooldown."""
         if not enabled:
             self._cancel_cooldown_task()
         await self.coordinator.async_update_persistent_state({"auto_power_off": bool(enabled)})
 
     async def async_set_cooldown_temp(self, temp: float) -> None:
-        """Update safety cooldown temperature threshold (°C)."""
         await self.coordinator.async_update_persistent_state(
             {"cooldown_temp": round(float(temp), 1)}
         )
 
     async def async_turn_on(self) -> None:
-        """Turn on the smart plug."""
         entity_id = self.smart_plug_entity
         if not entity_id:
             raise HomeAssistantError("No smart plug switch is configured for this printer.")
@@ -155,7 +224,6 @@ class SmartPlugPowerManager:
         )
 
     async def async_safe_turn_off(self, force: bool = False) -> None:
-        """Safely turn off the smart plug, enforcing print & hotend cooldown interlocks."""
         entity_id = self.smart_plug_entity
         if not entity_id:
             raise HomeAssistantError("No smart plug switch is configured for this printer.")
@@ -170,7 +238,7 @@ class SmartPlugPowerManager:
             if nozzle_temp >= threshold:
                 raise HomeAssistantError(
                     f"Nozzle is still hot ({nozzle_temp:.1f}°C >= {threshold:.0f}°C). "
-                    "Wait for the hotend fan to cool the nozzle before cutting power."
+                    "Use 'Schedule Power-Off When Cooled' or wait for cooldown."
                 )
 
         self._cancel_cooldown_task()
@@ -178,32 +246,57 @@ class SmartPlugPowerManager:
             "switch", "turn_off", {"entity_id": entity_id}, blocking=True
         )
 
+    async def async_schedule_cooldown_power_off(self) -> str:
+        """One-tap button action: turn off immediately once cooled (or after active print + cooldown)."""
+        if not self.has_smart_plug:
+            raise HomeAssistantError("No smart plug switch is configured for this printer.")
+        if self.is_plug_off():
+            return "already_off"
+
+        # If currently printing, arm Auto Power-Off so it waits for print completion + cooldown
+        if self.coordinator.is_printing or self.coordinator.printer_status in ("paused", "pausing"):
+            await self.async_set_auto_power_off(True)
+            _LOGGER.info("Scheduled power-off after active print finishes and cools down.")
+            return "armed_after_print"
+
+        # If idle/completed, immediately start cooldown watcher (turns off as soon as nozzle < threshold)
+        self._cancel_cooldown_task()
+        self.waiting_for_cooldown = True
+        self.coordinator.async_update_listeners()
+        self._cooldown_task = self.hass.async_create_task(
+            self._async_cooldown_and_shutdown(one_shot=True)
+        )
+        return "waiting_for_cooldown"
+
     def on_print_completed(self) -> None:
-        """Start cooldown watch when a print finishes if Auto Power-Off is enabled."""
         if not self.has_smart_plug or not self.auto_power_off_enabled:
             return
         self._cancel_cooldown_task()
         self.waiting_for_cooldown = True
-        self._cooldown_task = self.hass.async_create_task(self._async_cooldown_and_shutdown())
+        self.coordinator.async_update_listeners()
+        self._cooldown_task = self.hass.async_create_task(
+            self._async_cooldown_and_shutdown(one_shot=False)
+        )
 
     def on_print_started(self) -> None:
-        """Abort any pending auto-shutdown if a new print starts."""
         if self.waiting_for_cooldown:
             self._cancel_cooldown_task()
+            self.coordinator.async_update_listeners()
 
-    async def _async_cooldown_and_shutdown(self) -> None:
-        """Wait for extruder temperature to stay below threshold for 60s, then power off."""
+    async def _async_cooldown_and_shutdown(self, one_shot: bool = False) -> None:
+        """Wait for extruder temperature < cooldown_temp for 60s (or 15s for already-cool one-shot), then power off."""
         _LOGGER.info(
-            "AD5X print completed with Auto Power-Off armed; waiting for nozzle < %.1f°C",
+            "Cooldown shutdown active for %s; waiting for nozzle < %.1f°C",
+            self.coordinator.printer_name,
             self.cooldown_temp,
         )
         below_since: float | None = None
+        hold_sec = 15.0 if (one_shot and self.coordinator.extruder_temp < self.cooldown_temp) else 60.0
         loop = asyncio.get_running_loop()
         try:
-            while self.auto_power_off_enabled and self.has_smart_plug:
-                await asyncio.sleep(10)
+            while self.has_smart_plug and (one_shot or self.auto_power_off_enabled):
                 if self.coordinator.is_printing:
-                    _LOGGER.info("New print started; aborting Auto Power-Off.")
+                    _LOGGER.info("New print started; aborting scheduled cooldown power-off.")
                     return
                 if not self.coordinator.printer_online:
                     return
@@ -212,35 +305,39 @@ class SmartPlugPowerManager:
                 if temp < self.cooldown_temp:
                     if below_since is None:
                         below_since = loop.time()
-                    elif (loop.time() - below_since) >= 60.0:
+                    elif (loop.time() - below_since) >= hold_sec:
                         _LOGGER.info(
-                            "Nozzle cooled to %.1f°C (< %.1f°C) for 60s; powering off smart plug.",
+                            "Nozzle cooled to %.1f°C (< %.1f°C); powering off smart plug.",
                             temp,
                             self.cooldown_temp,
                         )
                         await self.async_safe_turn_off(force=False)
-                        await self.coordinator.async_send_notification(
-                            title="🔌 AD5X Powered Off Safely",
+                        await self.coordinator.async_notify_event(
+                            CONF_NOTIFY_AUTO_POWER_OFF,
+                            title=f"🔌 {self.coordinator.printer_name} Powered Off Safely",
                             message=(
-                                f"Print completed and nozzle cooled to {temp:.1f}°C. "
+                                f"Nozzle cooled to {temp:.1f}°C (< {self.cooldown_temp:.0f}°C). "
                                 "Printer smart plug has been turned off."
                             ),
-                            tag="ad5x_power_off",
+                            tag=f"flashforge_power_off_{self.coordinator.entry.entry_id}",
                         )
                         return
                 else:
                     below_since = None
+                    hold_sec = 60.0
+                await asyncio.sleep(5)
         except asyncio.CancelledError:
             raise
         except Exception as err:  # noqa: BLE001
-            _LOGGER.warning("Auto Power-Off task encountered an error: %s", err)
+            _LOGGER.warning("Cooldown power-off task error: %s", err)
         finally:
             self.waiting_for_cooldown = False
+            self.coordinator.async_update_listeners()
 
     def async_unload(self) -> None:
-        """Clean up listeners and tasks."""
         if self._unsub_state:
             self._unsub_state()
             self._unsub_state = None
         self._cancel_boot_polls()
+        self._cancel_camera_reload()
         self._cancel_cooldown_task()

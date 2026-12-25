@@ -1,4 +1,4 @@
-"""Async client for Spoolman REST API v1 (including v0.27.0+ native NFC/RFID tags)."""
+"""Async Spoolman v1 & 3D Print Log filament management client (with Basic Auth & native tags)."""
 
 from __future__ import annotations
 
@@ -7,19 +7,21 @@ import json
 import logging
 import re
 from typing import Any
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 import aiohttp
 
-from .const import normalize_hex_color
+from .const import PROVIDER_3DPRINTLOG, PROVIDER_SPOOLMAN, normalize_hex_color
 
 _LOGGER = logging.getLogger(__name__)
 
 _QR_SPOOLMAN_RE = re.compile(r"spoolman:s-(\d+)", re.IGNORECASE)
 _URL_SPOOLMAN_RE = re.compile(r"/spool/(?:show/)?(\d+)", re.IGNORECASE)
+_HEX_UID_RE = re.compile(r"^[0-9a-fA-F:\-\s]+$")
 
 
 def parse_spoolman_qr(raw_value: str) -> int | None:
-    """Extract a Spoolman Spool ID from `WEB+SPOOLMAN:S-{id}`, URLs, JSON, or plain digits."""
+    """Extract a Spool ID from `WEB+SPOOLMAN:S-{id}`, URLs, JSON, or plain digits."""
     if not raw_value:
         return None
     val = raw_value.strip()
@@ -42,11 +44,8 @@ def parse_spoolman_qr(raw_value: str) -> int | None:
     return None
 
 
-_HEX_UID_RE = re.compile(r"^[0-9a-fA-F:\-\s]+$")
-
-
 def normalize_tag_uid(uid: str) -> str:
-    """Normalize hex/UUID NFC tags to uppercase hex while preserving custom alphanumeric HA tag IDs."""
+    """Normalize hex/UUID NFC tags to uppercase hex while preserving alphanumeric IDs."""
     if not uid:
         return ""
     stripped = uid.strip()
@@ -58,7 +57,7 @@ def normalize_tag_uid(uid: str) -> str:
 
 
 def format_spool_summary(spool: dict[str, Any]) -> dict[str, Any]:
-    """Convert a raw Spoolman `/api/v1/spool` object into a clean UI/sensor dictionary."""
+    """Convert a raw Spoolman / 3D Print Log `/api/v1/spool` object into a clean summary dict."""
     filament = spool.get("filament") or {}
     vendor_obj = filament.get("vendor") or {}
     vendor = vendor_obj.get("name") or filament.get("vendor_name") or "Generic"
@@ -105,30 +104,63 @@ def format_spool_summary(spool: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _extract_auth_and_clean_url(raw_url: str) -> tuple[str, aiohttp.BasicAuth | None]:
+    """Strip embedded `user:pass@` Basic Auth (e.g. 3D Print Log) into `aiohttp.BasicAuth` safely."""
+    cleaned = raw_url.strip().rstrip("/")
+    if cleaned.endswith("/api/v1"):
+        cleaned = cleaned[: -len("/api/v1")]
+
+    parsed = urlsplit(cleaned)
+    auth: aiohttp.BasicAuth | None = None
+    netloc = parsed.netloc
+    if parsed.username is not None:
+        auth = aiohttp.BasicAuth(
+            login=unquote(parsed.username),
+            password=unquote(parsed.password or ""),
+        )
+        host = parsed.hostname or ""
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        netloc = f"{host}:{parsed.port}" if parsed.port else host
+
+    safe_url = urlunsplit((parsed.scheme, netloc, parsed.path.rstrip("/"), "", ""))
+    return safe_url, auth
+
+
 class SpoolmanError(Exception):
-    """Raised on Spoolman communication or validation errors."""
+    """Raised on Spoolman / 3D Print Log communication or validation errors."""
 
 
 class SpoolmanClient:
-    """Async REST client for Spoolman v1 (with v0.27.0+ native tag support)."""
+    """Async REST client for Spoolman v1 and 3D Print Log Spoolman-compatible endpoints."""
 
-    def __init__(self, session: aiohttp.ClientSession, base_url: str) -> None:
-        """Initialize the Spoolman client."""
+    def __init__(
+        self,
+        session: aiohttp.ClientSession,
+        base_url: str,
+        provider: str = PROVIDER_SPOOLMAN,
+    ) -> None:
         self._session = session
-        cleaned = base_url.strip().rstrip("/")
-        if cleaned.endswith("/api/v1"):
-            cleaned = cleaned[: -len("/api/v1")]
-        self.ui_base_url = cleaned
-        self.api_base_url = f"{cleaned}/api/v1"
+        self.provider = provider
+        safe_url, self._auth = _extract_auth_and_clean_url(base_url)
+
+        if "3dprintlog.com" in safe_url.lower():
+            self.provider = PROVIDER_3DPRINTLOG
+
+        self.api_base_url = f"{safe_url}/api/v1"
+        if self.provider == PROVIDER_3DPRINTLOG:
+            self.ui_base_url = "https://www.3dprintlog.com/spools"
+        else:
+            self.ui_base_url = safe_url
+
+    @property
+    def provider_label(self) -> str:
+        return "3D Print Log" if self.provider == PROVIDER_3DPRINTLOG else "Spoolman"
 
     @property
     def create_spool_url(self) -> str:
-        """Return browser URL for opening the main Spoolman UI."""
+        """Return safe browser URL for opening Spoolman or 3D Print Log (never includes credentials)."""
         return self.ui_base_url
-
-    def spool_detail_url(self, spool_id: int) -> str:
-        """Return browser URL for viewing a spool in Spoolman."""
-        return f"{self.ui_base_url}/spool/show/{spool_id}"
 
     async def _request(
         self,
@@ -138,7 +170,6 @@ class SpoolmanClient:
         json_body: dict[str, Any] | None = None,
         timeout: float = 8.0,
     ) -> tuple[int, Any]:
-        """Execute an HTTP request against `/api/v1`."""
         url = f"{self.api_base_url}{path}"
         try:
             async with self._session.request(
@@ -146,6 +177,7 @@ class SpoolmanClient:
                 url,
                 params=params,
                 json=json_body,
+                auth=self._auth,
                 timeout=aiohttp.ClientTimeout(total=timeout),
             ) as resp:
                 text = await resp.text()
@@ -157,25 +189,27 @@ class SpoolmanClient:
                         data = text
                 return resp.status, data
         except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as err:
-            raise SpoolmanError(f"Spoolman unreachable at {url}: {err}") from err
+            raise SpoolmanError(f"{self.provider_label} unreachable at {url}: {err}") from err
 
     async def async_get_info(self) -> dict[str, Any]:
-        """Verify connection to Spoolman via `GET /api/v1/info`."""
-        status, data = await self._request("GET", "/info", timeout=5.0)
-        if status >= 400 or not isinstance(data, dict):
-            raise SpoolmanError(f"Unexpected response from Spoolman /info (HTTP {status})")
-        return data
+        """Verify connection via `GET /api/v1/info` (falling back to `/spool` if `/info` is unsupported)."""
+        status, data = await self._request("GET", "/info", timeout=6.0)
+        if status < 400 and isinstance(data, dict):
+            return data
+        # Some 3D Print Log / proxy endpoints may omit /info; validate via /spool
+        status2, data2 = await self._request("GET", "/spool", timeout=6.0)
+        if status2 < 400 and isinstance(data2, list):
+            return {"provider": self.provider, "spool_count": len(data2)}
+        raise SpoolmanError(f"Unexpected response from {self.provider_label} (HTTP {status}/{status2})")
 
     async def async_get_spools(self, allow_archived: bool = False) -> list[dict[str, Any]]:
-        """Return formatted spool summaries from Spoolman."""
         params = {"allow_archived": "true" if allow_archived else "false"}
         status, data = await self._request("GET", "/spool", params=params)
         if status >= 400 or not isinstance(data, list):
-            raise SpoolmanError(f"Failed to list spools from Spoolman (HTTP {status})")
+            raise SpoolmanError(f"Failed to list spools from {self.provider_label} (HTTP {status})")
         return [format_spool_summary(item) for item in data if isinstance(item, dict) and "id" in item]
 
     async def async_get_spool(self, spool_id: int) -> dict[str, Any] | None:
-        """Fetch a single spool summary by ID."""
         status, data = await self._request("GET", f"/spool/{int(spool_id)}")
         if status == 404 or not isinstance(data, dict) or "id" not in data:
             return None
@@ -184,15 +218,13 @@ class SpoolmanClient:
         return format_spool_summary(data)
 
     async def async_find_spool_by_tag(self, uid: str) -> dict[str, Any] | None:
-        """Lookup a spool by NFC hardware UID using Spoolman v0.27.0+ `GET /api/v1/spool?tag=<uid>`."""
+        """Lookup a spool by NFC UID using Spoolman v0.27.0+ `GET /api/v1/spool?tag=<uid>`."""
         norm_uid = normalize_tag_uid(uid)
         if not norm_uid:
             return None
 
-        # Primary: Spoolman v0.27.0+ native tag query
         status, data = await self._request("GET", "/spool", params={"tag": norm_uid})
         if status == 200 and isinstance(data, list) and data:
-            # Verify Spoolman actually filtered (older Spoolman <0.27 might ignore unknown query params)
             if len(data) == 1:
                 return format_spool_summary(data[0])
             for raw_spool in data:
@@ -207,19 +239,17 @@ class SpoolmanClient:
         return None
 
     async def async_bind_tag_to_spool(self, spool_id: int, uid: str) -> bool:
-        """Attach an NFC hardware UID to a spool using Spoolman v0.27.0+ native tag endpoints."""
+        """Attach an NFC UID to a spool via Spoolman v0.27.0+ tag endpoints."""
         norm_uid = normalize_tag_uid(uid)
         if not norm_uid:
             return False
 
-        # 1. Spoolman v0.27.0+ sub-resource endpoint: POST /api/v1/spool/{id}/tag
         status, _ = await self._request(
             "POST", f"/spool/{int(spool_id)}/tag", json_body={"uid": norm_uid}
         )
         if status in (200, 201, 204):
             return True
 
-        # 2. Spoolman v0.27.0+ PATCH /api/v1/spool/{id} with `tags` array
         existing = await self.async_get_spool(spool_id)
         current_tags = list(existing.get("tags", [])) if existing else []
         if norm_uid not in [normalize_tag_uid(t) for t in current_tags]:
@@ -228,33 +258,23 @@ class SpoolmanClient:
         status2, _ = await self._request(
             "PATCH", f"/spool/{int(spool_id)}", json_body={"tags": current_tags}
         )
-        if status2 in (200, 201, 204):
-            return True
-
-        _LOGGER.warning(
-            "Could not bind NFC tag %s to Spoolman spool %s (POST=%s, PATCH=%s). Ensure Spoolman >= v0.27.0.",
-            norm_uid,
-            spool_id,
-            status,
-            status2,
-        )
-        return False
+        return status2 in (200, 201, 204)
 
     async def async_update_spool_location(
         self, spool_id: int, location: str
     ) -> dict[str, Any] | None:
-        """Update the `location` field of a spool in Spoolman."""
+        """Update spool `location` (gracefully ignored if provider like 3D Print Log doesn't support PATCH location)."""
         status, data = await self._request(
             "PATCH",
             f"/spool/{int(spool_id)}",
             json_body={"location": location},
         )
         if status >= 400:
-            _LOGGER.warning(
-                "Failed to update Spoolman location for spool %s (HTTP %s): %s",
+            _LOGGER.debug(
+                "Skipping location update on %s for spool %s (HTTP %s)",
+                self.provider_label,
                 spool_id,
                 status,
-                data,
             )
             return None
         return format_spool_summary(data) if isinstance(data, dict) and "id" in data else None
@@ -265,28 +285,20 @@ class SpoolmanClient:
         use_length_mm: float | None = None,
         use_weight_g: float | None = None,
     ) -> dict[str, Any] | None:
-        """Deduct filament consumption via `PUT /api/v1/spool/{id}/use`.
-
-        Spoolman requires strictly ONE of `use_length` or `use_weight` (supplying both returns HTTP 400).
-        """
-        payload: dict[str, Any] = {}
+        """Report consumed filament using strictly ONE of `use_length` (mm) or `use_weight` (g)."""
+        body: dict[str, float] = {}
         if use_length_mm is not None and use_length_mm > 0:
-            payload["use_length"] = round(float(use_length_mm), 2)
+            body["use_length"] = round(float(use_length_mm), 2)
         elif use_weight_g is not None and use_weight_g > 0:
-            payload["use_weight"] = round(float(use_weight_g), 2)
+            body["use_weight"] = round(float(use_weight_g), 3)
         else:
             return None
 
         status, data = await self._request(
-            "PUT", f"/spool/{int(spool_id)}/use", json_body=payload
+            "PUT", f"/spool/{int(spool_id)}/use", json_body=body
         )
         if status >= 400:
-            _LOGGER.warning(
-                "Failed to deduct usage (%s) on Spoolman spool %s (HTTP %s): %s",
-                payload,
-                spool_id,
-                status,
-                data,
+            raise SpoolmanError(
+                f"Failed to deduct filament from spool {spool_id} on {self.provider_label} (HTTP {status}): {data}"
             )
-            return None
         return format_spool_summary(data) if isinstance(data, dict) and "id" in data else None

@@ -1,4 +1,4 @@
-"""Switch platform for FlashForge AD5X chamber light, power safety, Spoolman, print options, and Obico ML."""
+"""Switch platform for FlashForge light, filtration (5M Pro), safe power, recording, filament auto-pause, and Obico."""
 
 from __future__ import annotations
 
@@ -11,16 +11,14 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
-from .coordinator import FlashForgeAD5XCoordinator
+from .coordinator import FlashForgeCoordinator
 
 
-class AD5XLightSwitch(CoordinatorEntity[FlashForgeAD5XCoordinator], SwitchEntity):
-    """Controls the AD5X chamber LED light."""
-
+class FlashForgeLightSwitch(CoordinatorEntity[FlashForgeCoordinator], SwitchEntity):
     _attr_has_entity_name = True
     _attr_name = "Chamber Light"
 
-    def __init__(self, coordinator: FlashForgeAD5XCoordinator) -> None:
+    def __init__(self, coordinator: FlashForgeCoordinator) -> None:
         super().__init__(coordinator)
         self._attr_unique_id = f"{coordinator.entry.entry_id}_light"
         self._attr_device_info = coordinator.device_info
@@ -48,17 +46,60 @@ class AD5XLightSwitch(CoordinatorEntity[FlashForgeAD5XCoordinator], SwitchEntity
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        return {"ad5x_entry_id": self.coordinator.entry.entry_id, "ad5x_key": "light"}
+        return {"ff_entry_id": self.coordinator.entry.entry_id, "ff_key": "light"}
 
 
-class AD5XSafePowerSwitch(CoordinatorEntity[FlashForgeAD5XCoordinator], SwitchEntity):
-    """Controls the optional Smart Plug with print & hotend cooldown safety interlocks."""
+class FlashForgeFiltrationSwitch(CoordinatorEntity[FlashForgeCoordinator], SwitchEntity):
+    """Internal or External Air Filtration fan control (5M Pro / Creator 5 Pro)."""
 
+    _attr_has_entity_name = True
+    _attr_icon = "mdi:air-filter"
+
+    def __init__(self, coordinator: FlashForgeCoordinator, mode: str) -> None:
+        super().__init__(coordinator)
+        self._mode = mode  # "internal" or "external"
+        self._key = f"filtration_{mode}"
+        self._attr_name = f"Air Filtration ({mode.capitalize()})"
+        self._attr_unique_id = f"{coordinator.entry.entry_id}_{self._key}"
+        self._attr_device_info = coordinator.device_info
+
+    @property
+    def available(self) -> bool:
+        return self.coordinator.printer_online
+
+    @property
+    def is_on(self) -> bool:
+        d = (self.coordinator.data or {}).get("detail") or {}
+        field = "internalFanStatus" if self._mode == "internal" else "externalFanStatus"
+        return str(d.get(field) or "").lower() == "open"
+
+    async def _apply(self, enable: bool) -> None:
+        d = (self.coordinator.data or {}).get("detail") or {}
+        cur_int = str(d.get("internalFanStatus") or "").lower() == "open"
+        cur_ext = str(d.get("externalFanStatus") or "").lower() == "open"
+        if self._mode == "internal":
+            await self.coordinator.api.async_set_filtration(enable, False if enable else cur_ext)
+        else:
+            await self.coordinator.api.async_set_filtration(False if enable else cur_int, enable)
+        await self.coordinator.async_request_refresh()
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self._apply(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self._apply(False)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {"ff_entry_id": self.coordinator.entry.entry_id, "ff_key": self._key}
+
+
+class FlashForgeSafePowerSwitch(CoordinatorEntity[FlashForgeCoordinator], SwitchEntity):
     _attr_has_entity_name = True
     _attr_name = "Safe Printer Power"
     _attr_icon = "mdi:power-plug"
 
-    def __init__(self, coordinator: FlashForgeAD5XCoordinator) -> None:
+    def __init__(self, coordinator: FlashForgeCoordinator) -> None:
         super().__init__(coordinator)
         self._attr_unique_id = f"{coordinator.entry.entry_id}_safe_power"
         self._attr_device_info = coordinator.device_info
@@ -76,22 +117,20 @@ class AD5XSafePowerSwitch(CoordinatorEntity[FlashForgeAD5XCoordinator], SwitchEn
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         return {
-            "ad5x_entry_id": self.coordinator.entry.entry_id,
-            "ad5x_key": "safe_power",
+            "ff_entry_id": self.coordinator.entry.entry_id,
+            "ff_key": "safe_power",
             "smart_plug_entity": self.coordinator.power_manager.smart_plug_entity,
             "cooldown_threshold_c": self.coordinator.power_manager.cooldown_temp,
             "waiting_for_cooldown": self.coordinator.power_manager.waiting_for_cooldown,
         }
 
 
-class AD5XPersistentToggleSwitch(CoordinatorEntity[FlashForgeAD5XCoordinator], SwitchEntity):
-    """Generic persistent configuration switch backed by coordinator storage."""
-
+class FlashForgePersistentToggleSwitch(CoordinatorEntity[FlashForgeCoordinator], SwitchEntity):
     _attr_has_entity_name = True
 
     def __init__(
         self,
-        coordinator: FlashForgeAD5XCoordinator,
+        coordinator: FlashForgeCoordinator,
         key: str,
         name: str,
         icon: str,
@@ -135,22 +174,23 @@ class AD5XPersistentToggleSwitch(CoordinatorEntity[FlashForgeAD5XCoordinator], S
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        return {"ad5x_entry_id": self.coordinator.entry.entry_id, "ad5x_key": self._key}
+        return {"ff_entry_id": self.coordinator.entry.entry_id, "ff_key": self._key}
 
 
 async def async_setup_entry(
-    hass: HomeAssistant,
-    entry: ConfigEntry,
-    async_add_entities: AddEntitiesCallback,
+    hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
-    """Set up AD5X switches based on enabled modules."""
-    coordinator: FlashForgeAD5XCoordinator = hass.data[DOMAIN][entry.entry_id]
-    entities: list[SwitchEntity] = [AD5XLightSwitch(coordinator)]
+    coordinator: FlashForgeCoordinator = hass.data[DOMAIN][entry.entry_id]
+    entities: list[SwitchEntity] = [FlashForgeLightSwitch(coordinator)]
+
+    if coordinator.capabilities.supports_filtration:
+        entities.append(FlashForgeFiltrationSwitch(coordinator, "internal"))
+        entities.append(FlashForgeFiltrationSwitch(coordinator, "external"))
 
     if coordinator.power_manager.has_smart_plug:
-        entities.append(AD5XSafePowerSwitch(coordinator))
+        entities.append(FlashForgeSafePowerSwitch(coordinator))
         entities.append(
-            AD5XPersistentToggleSwitch(
+            FlashForgePersistentToggleSwitch(
                 coordinator,
                 key="auto_power_off",
                 name="Auto Power-Off After Print & Cooldown",
@@ -160,22 +200,45 @@ async def async_setup_entry(
             )
         )
 
-    if coordinator.spoolman_enabled:
+    if coordinator.recorder_manager.enabled:
         entities.append(
-            AD5XPersistentToggleSwitch(
+            FlashForgePersistentToggleSwitch(
                 coordinator,
-                key="snap_printer_colors",
-                name="Snap Spool Colors to AD5X Palette",
-                icon="mdi:palette",
-                state_key="snap_printer_colors",
+                key="record_prints",
+                name="Record Full Prints",
+                icon="mdi:record-circle-outline",
+                state_key="record_prints",
                 default=True,
             )
         )
 
+    if coordinator.spoolman_enabled:
+        entities.append(
+            FlashForgePersistentToggleSwitch(
+                coordinator,
+                key="filament_auto_pause",
+                name="Auto-Pause on Insufficient Filament",
+                icon="mdi:pause-octagon",
+                state_key="filament_auto_pause",
+                default=False,
+            )
+        )
+        if coordinator.capabilities.has_ifs:
+            entities.append(
+                FlashForgePersistentToggleSwitch(
+                    coordinator,
+                    key="snap_printer_colors",
+                    name="Snap Spool Colors to AD5X Palette",
+                    icon="mdi:palette",
+                    state_key="snap_printer_colors",
+                    default=True,
+                )
+            )
+
     if coordinator.files_enabled:
         entities.extend(
             [
-                AD5XPersistentToggleSwitch(
+                FlashForgePersistentToggleSwitch(
                     coordinator,
                     key="print_leveling",
                     name="Level Before Print",
@@ -184,7 +247,7 @@ async def async_setup_entry(
                     default=True,
                     nested_dict="print_options",
                 ),
-                AD5XPersistentToggleSwitch(
+                FlashForgePersistentToggleSwitch(
                     coordinator,
                     key="print_flow",
                     name="Flow Calibration Before Print",
@@ -193,7 +256,7 @@ async def async_setup_entry(
                     default=False,
                     nested_dict="print_options",
                 ),
-                AD5XPersistentToggleSwitch(
+                FlashForgePersistentToggleSwitch(
                     coordinator,
                     key="print_inspection",
                     name="First Layer Inspection",
@@ -208,7 +271,7 @@ async def async_setup_entry(
     if coordinator.obico_manager.enabled:
         entities.extend(
             [
-                AD5XPersistentToggleSwitch(
+                FlashForgePersistentToggleSwitch(
                     coordinator,
                     key="obico_notify",
                     name="Notify on Obico Alert",
@@ -216,7 +279,7 @@ async def async_setup_entry(
                     state_key="obico_notify",
                     default=True,
                 ),
-                AD5XPersistentToggleSwitch(
+                FlashForgePersistentToggleSwitch(
                     coordinator,
                     key="obico_auto_pause",
                     name="Auto-Pause on Obico Alert",
